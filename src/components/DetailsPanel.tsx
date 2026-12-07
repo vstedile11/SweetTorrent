@@ -5,6 +5,7 @@ import { engineApi } from '../lib/engine';
 import { formatBytes, formatSpeed, formatEta, formatDate, formatPercent, statusTone } from '../lib/format';
 import { SpeedGraph } from './SpeedGraph';
 import type { PieceMap, Torrent, TorrentDetails, TorrentFile } from '../lib/types';
+import { useT, useLocale } from '../i18n/useT';
 
 // easing "emphasized decelerate" do Material — igual ao da sidebar
 
@@ -45,12 +46,12 @@ function useTorrentDetails(infoHash: string | null): TorrentDetails | null {
   return details;
 }
 
-const tabs: { id: Tab; label: string; icon: typeof Info }[] = [
-  { id: 'overview', label: 'Geral', icon: Info },
-  { id: 'files', label: 'Arquivos', icon: HardDrive },
-  { id: 'peers', label: 'Peers', icon: Users },
-  { id: 'trackers', label: 'Trackers', icon: Radio },
-  { id: 'speed', label: 'Velocidade', icon: Activity },
+const tabDefs: { id: Tab; labelKey: 'tabGeneral' | 'tabFiles' | 'tabPeers' | 'tabTrackers' | 'tabSpeed'; icon: typeof Info }[] = [
+  { id: 'overview', labelKey: 'tabGeneral', icon: Info },
+  { id: 'files', labelKey: 'tabFiles', icon: HardDrive },
+  { id: 'peers', labelKey: 'tabPeers', icon: Users },
+  { id: 'trackers', labelKey: 'tabTrackers', icon: Radio },
+  { id: 'speed', labelKey: 'tabSpeed', icon: Activity },
 ];
 
 function Stat({ label, value, tone = 'text' }: { label: string; value: string; tone?: 'text' | 'accent' | 'green' | 'muted' }) {
@@ -206,7 +207,7 @@ function availabilityGradient(availability: number[]): string {
   return `linear-gradient(90deg, ${stops.join(',')})`;
 }
 
-function Overview({ torrent, details }: { torrent: Torrent; details: TorrentDetails | null }) {
+function Overview({ torrent, details, t, locale }: { torrent: Torrent; details: TorrentDetails | null; t: ReturnType<typeof useT>; locale: ReturnType<typeof useLocale> }) {
   const [copied, setCopied] = useState(false);
   const [tagInput, setTagInput] = useState('');
   const setTags = useAppStore((s) => s.setTags);
@@ -229,7 +230,7 @@ function Overview({ torrent, details }: { torrent: Torrent; details: TorrentDeta
       ? '—'
       : connectedPeers === 0
         ? 'sem peers'
-        : averageSources.toFixed(1).replace('.', ',') + ' fontes';
+        : t.sources(averageSources.toFixed(1).replace('.', ','));
   const availabilityFill =
     hasMeta && pieceTotal > 0 && connectedPeers > 0 && bestAvailability > 0
       ? availabilityGradient(availability)
@@ -260,55 +261,55 @@ function Overview({ torrent, details }: { torrent: Torrent; details: TorrentDeta
 
       <div className="mb-4 space-y-2">
         <BarRow
-          label="Baixado"
+          label={t.downloaded}
           value={torrent.progress}
           fill={PURPLE_FILL}
           glow="rgba(167,139,250,0.30)"
-          display={hasMeta ? formatPercent(torrent.progress, 1) : 'aguardando…'}
+          display={hasMeta ? formatPercent(torrent.progress, 1) : t.waiting}
           pieces={hasMeta ? haveFractions : undefined}
           shimmer={torrent.status === 'downloading'}
-          tip="As marcas finas adiante são peças já baixadas fora de ordem"
+          tip={t.piecesAheadTip}
         />
         <BarRow
-          label="Disponibilidade"
+          label={t.availability}
           value={availabilityBar}
           fill={availabilityFill || AVAIL_FILL}
           glow="rgba(167,139,250,0.30)"
           display={availabilityDisplay}
-          tip="Mais claro = mais peers conectados têm aquelas peças"
+          tip={t.availabilityTip}
         />
       </div>
 
-      <SectionTitle>Transferência</SectionTitle>
+      <SectionTitle>{t.transferSection}</SectionTitle>
       <div className="grid grid-cols-2 gap-x-10">
         <div>
-          <Stat label="Restante" value={hasMeta ? formatBytes(remaining) : '—'} />
+          <Stat label={t.remaining} value={hasMeta ? formatBytes(remaining) : '—'} />
           <Stat
-            label="Vel. download"
+            label={t.downloadSpeed}
             value={torrent.downloadRate > 0 ? formatSpeed(torrent.downloadRate) : '0 B/s'}
             tone={torrent.downloadRate > 0 ? 'accent' : 'muted'}
           />
           <Stat
-            label="Vel. upload"
+            label={t.uploadSpeed}
             value={torrent.uploadRate > 0 ? formatSpeed(torrent.uploadRate) : '0 B/s'}
             tone={torrent.uploadRate > 0 ? 'green' : 'muted'}
           />
-          <Stat label="Baixado / enviado" value={formatBytes(torrent.downloaded) + ' / ' + formatBytes(torrent.uploaded)} />
+          <Stat label={t.downloadedUploaded} value={formatBytes(torrent.downloaded) + ' / ' + formatBytes(torrent.uploaded)} />
         </div>
         <div>
-          <Stat label="Share ratio" value={torrent.ratio.toFixed(3)} />
-          <Stat label="Seeds conectados" value={String(torrent.seeds.connected)} />
+          <Stat label={t.shareRatio} value={torrent.ratio.toFixed(3)} />
+          <Stat label={t.connectedSeeds} value={String(torrent.seeds.connected)} />
           <Stat
-            label="Peers conectados"
+            label={t.connectedPeers}
             value={
               torrent.peers.total !== null
                 ? torrent.peers.connected + ' / ' + torrent.peers.total
                 : String(torrent.peers.connected)
             }
           />
-          <Stat label="ETA" value={torrent.status === 'seeding' ? '—' : formatEta(torrent.etaSeconds)} />
+          <Stat label={t.eta} value={torrent.status === 'seeding' ? '—' : formatEta(torrent.etaSeconds, locale)} />
           <Stat
-            label="Tempo médio / piece"
+            label={t.averagePieceTime}
             value={
               torrent.averagePieceMs === null
                 ? '—'
@@ -318,31 +319,31 @@ function Overview({ torrent, details }: { torrent: Torrent; details: TorrentDeta
             }
           />
           {torrent.checkedBytes !== null && torrent.checkedBytes > 0 && (
-            <Stat label="Verificado no disco" value={formatBytes(torrent.checkedBytes)} />
+            <Stat label={t.verifiedOnDisk} value={formatBytes(torrent.checkedBytes)} />
           )}
         </div>
       </div>
 
-      <SectionTitle>Geral</SectionTitle>
+      <SectionTitle>{t.generalSection}</SectionTitle>
       <div className="grid grid-cols-2 gap-x-10">
         <div>
-          <Stat label="Progresso" value={hasMeta ? formatPercent(torrent.progress, 1) : 'aguardando metadados'} />
-          <Stat label="Status" value={statusTone(torrent.status).label} />
-          <Stat label="Salvo em" value={torrent.savePath || '—'} />
-          <Stat label="Adicionado" value={formatDate(torrent.addedAt)} />
+          <Stat label={t.progress} value={hasMeta ? formatPercent(torrent.progress, 1) : t.waitingMetadata} />
+          <Stat label={t.status} value={statusTone(torrent.status, t).label} />
+          <Stat label={t.savedAt} value={torrent.savePath || '—'} />
+          <Stat label={t.added} value={formatDate(torrent.addedAt, locale)} />
         </div>
         <div>
-          <Stat label="Concluído" value={formatDate(torrent.completedAt)} />
-          <Stat label="Info hash" value={torrent.infoHash || '—'} tone="muted" />
+          <Stat label={t.completed} value={formatDate(torrent.completedAt, locale)} />
+          <Stat label={t.infoHash} value={torrent.infoHash || '—'} tone="muted" />
           <div className="flex items-center gap-1 py-[5px]">
-            <button className="btn-ghost !px-2 !py-1 text-[11px]" onClick={copy} data-tip="Copiar link magnet">
+            <button className="btn-ghost !px-2 !py-1 text-[11px]" onClick={copy} data-tip={t.copyMagnet}>
               {copied ? <Check size={12} className="text-green" /> : <Copy size={12} />}
-              {copied ? 'Copiado' : 'Copiar magnet'}
+              {copied ? t.copied : t.copyMagnet}
             </button>
             <button
               className="btn-ghost !px-2 !py-1 text-[11px]"
               onClick={() => void navigator.clipboard?.writeText(torrent.infoHash)}
-              data-tip="Copiar info hash"
+              data-tip={t.copyInfoHash}
             >
               <Copy size={12} />
               Info hash
@@ -351,7 +352,7 @@ function Overview({ torrent, details }: { torrent: Torrent; details: TorrentDeta
         </div>
       </div>
 
-      <SectionTitle>Etiquetas</SectionTitle>
+      <SectionTitle>{t.tagsSection}</SectionTitle>
       <div className="flex flex-wrap items-center gap-1.5">
         {torrent.tags.map((tag) => (
           <span key={tag} className="chip">
@@ -359,8 +360,8 @@ function Overview({ torrent, details }: { torrent: Torrent; details: TorrentDeta
             {tag}
             <button
               className="ml-1 text-[var(--text-faint)] transition-colors hover:text-coral"
-              data-tip="Remover etiqueta"
-              aria-label="Remover etiqueta"
+              data-tip={t.removeTag}
+              aria-label={t.removeTag}
               onClick={() => void setTags(torrent.infoHash, torrent.tags.filter((item) => item !== tag))}
             >
               <X size={9} />
@@ -376,12 +377,12 @@ function Overview({ torrent, details }: { torrent: Torrent; details: TorrentDeta
               addTag();
             }
           }}
-          placeholder="Adicionar etiqueta…"
+          placeholder={t.addTagPlaceholder}
           className="input h-6 w-36 !px-2 text-[10.5px]"
           spellCheck={false}
         />
       </div>
-      <p className="mt-1 text-[10px] text-[var(--text-faint)]">Enter para adicionar; a etiqueta é salva no disco.</p>
+      <p className="mt-1 text-[10px] text-[var(--text-faint)]">{t.tagSavedHint}</p>
     </div>
   );
 }
@@ -390,17 +391,17 @@ function EmptyList({ text }: { text: string }) {
   return <div className="px-3 py-8 text-center text-[12px] text-[var(--text-faint)]">{text}</div>;
 }
 
-function Files({ torrent, details }: { torrent: Torrent; details: TorrentDetails | null }) {
+function Files({ torrent, details, t }: { torrent: Torrent; details: TorrentDetails | null; t: ReturnType<typeof useT> }) {
   const setFilesWanted = useAppStore((s) => s.setFilesWanted);
   const setError = useAppStore((s) => s.setError);
 
   if (!details) {
-    return <EmptyList text="Carregando arquivos…" />;
+    return <EmptyList text={t.loadingFiles} />;
   }
 
   const files = details.files;
   if (files.length === 0) {
-    return <EmptyList text="Os arquivos aparecem quando o motor obtiver os metadados deste torrent." />;
+    return <EmptyList text={t.filesAppearHint} />;
   }
 
   const toggle = (file: TorrentFile) => {
@@ -409,7 +410,7 @@ function Files({ torrent, details }: { torrent: Torrent; details: TorrentDetails
       ? wanted.filter((index) => index !== file.index)
       : [...wanted, file.index].sort((a, b) => a - b);
     if (next.length === 0) {
-      setError('Mantenha ao menos um arquivo selecionado neste torrent.');
+      setError(t.keepOneFileSelected);
       return;
     }
     void setFilesWanted(torrent.infoHash, next);
@@ -421,9 +422,9 @@ function Files({ torrent, details }: { torrent: Torrent; details: TorrentDetails
     <div className="overflow-hidden rounded-field border border-line">
       <div className="grid grid-cols-[24px_minmax(0,1fr)_90px_120px] gap-3 border-b border-line bg-panel-2/60 px-3 py-1.5 text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--text-faint)]">
         <span />
-        <span>Arquivo</span>
-        <span className="text-right">Tamanho</span>
-        <span>Progresso</span>
+        <span>{t.fileCol}</span>
+        <span className="text-right">{t.sizeCol}</span>
+        <span>{t.progressCol}</span>
       </div>
       <div className="max-h-[260px] overflow-auto">
         {files.map((file) => {
@@ -437,7 +438,7 @@ function Files({ torrent, details }: { torrent: Torrent; details: TorrentDetails
                 className="flex h-5 w-5 items-center justify-center rounded text-[var(--text-faint)] hover:text-white disabled:opacity-40"
                 onClick={() => toggle(file)}
                 disabled={disabled}
-                data-tip={file.wanted ? 'Não baixar este arquivo' : 'Baixar este arquivo'}
+                data-tip={file.wanted ? t.dontDownloadFile : t.downloadFile}
               >
                 {file.wanted ? <CheckSquare size={14} className="text-accent" /> : <Square size={14} />}
               </button>
@@ -467,13 +468,13 @@ function Files({ torrent, details }: { torrent: Torrent; details: TorrentDetails
   );
 }
 
-function Peers({ torrent }: { torrent: Torrent }) {
+function Peers({ torrent, t }: { torrent: Torrent; t: ReturnType<typeof useT> }) {
   const peers = torrent.peers;
   const known = peers.total !== null;
   const rows = [
-    { label: 'Conectados', value: peers.connected },
-    { label: 'Seeds conectados', value: torrent.seeds.connected },
-    { label: 'Conhecidos', value: known ? peers.total : null },
+    { label: t.peersConnected, value: peers.connected },
+    { label: t.connectedSeeds, value: torrent.seeds.connected },
+    { label: t.known, value: known ? peers.total : null },
   ];
 
   // Só mostramos o que o motor realmente conta; zeros ficam visíveis.
@@ -498,9 +499,9 @@ function Peers({ torrent }: { torrent: Torrent }) {
 
       {(peers.connecting > 0 || peers.queued > 0) && (
         <p className="mt-3 text-[11px] text-[var(--text-muted)]">
-          {peers.connecting > 0 && <>Conectando a {peers.connecting}.</>}
+          {peers.connecting > 0 && <>{t.connectingTo(peers.connecting)}</>}
           {peers.connecting > 0 && peers.queued > 0 && ' '}
-          {peers.queued > 0 && <>{peers.queued} na fila do limite de conexões.</>}
+          {peers.queued > 0 && <>{t.inConnectionQueue(peers.queued)}</>}
         </p>
       )}
 
@@ -515,19 +516,19 @@ function Peers({ torrent }: { torrent: Torrent }) {
       )}
 
       <p className="mt-3 max-w-xl text-[11px] leading-relaxed text-[var(--text-faint)]">
-        O motor informa apenas totais agregados de peers; a lista individual de conexões não é exposta nesta versão.
+        {t.peersAggregateHint}
       </p>
     </div>
   );
 }
 
-function Trackers({ details }: { details: TorrentDetails | null }) {
+function Trackers({ details, t }: { details: TorrentDetails | null; t: ReturnType<typeof useT> }) {
   if (!details) {
-    return <EmptyList text="Carregando trackers…" />;
+    return <EmptyList text={t.loadingTrackers} />;
   }
   if (details.trackers.length === 0) {
     return (
-      <EmptyList text="Este torrent não tem trackers. Os peers podem ser encontrados via DHT." />
+      <EmptyList text={t.noTrackersHint} />
     );
   }
   return (
@@ -547,7 +548,7 @@ function Trackers({ details }: { details: TorrentDetails | null }) {
         </div>
       </div>
       <p className="mt-2 text-[11px] leading-relaxed text-[var(--text-faint)]">
-        O motor não expõe o resultado individual de cada announce nesta versão.
+        {t.trackerAnnounceHint}
       </p>
     </div>
   );
@@ -562,6 +563,8 @@ function DetailsPanelComponent({
   progress: number;
   onToggle: () => void;
 }) {
+  const t = useT();
+  const locale = useLocale();
   const selected = useAppStore((s) => s.getSelectedTorrent());
   const details = useTorrentDetails(selected?.infoHash ?? null);
   const [tab, setTab] = useState<Tab>('overview');
@@ -577,28 +580,28 @@ function DetailsPanelComponent({
         style={{ opacity: 1 - p, pointerEvents: p < 0.5 ? 'auto' : 'none' }}
       >
         <div className="flex items-center border-b border-line px-2">
-          {tabs.map((t) => {
-            const Icon = t.icon;
-            const active = tab === t.id;
+          {tabDefs.map((td) => {
+            const Icon = td.icon;
+            const active = tab === td.id;
             const count =
-              !selected || t.id === 'overview' || t.id === 'speed'
+              !selected || td.id === 'overview' || td.id === 'speed'
                 ? null
-                : t.id === 'files'
+                : td.id === 'files'
                   ? (details?.files.length ?? 0)
-                  : t.id === 'peers'
+                  : td.id === 'peers'
                     ? selected.peers.connected
                     : (details?.trackers.length ?? 0);
             return (
               <button
-                key={t.id}
-                onClick={() => setTab(t.id)}
+                key={td.id}
+                onClick={() => setTab(td.id)}
                 className={
                   'relative flex items-center gap-1.5 px-3 py-2.5 text-[11.5px] font-medium transition-colors ' +
                   (active ? 'text-white' : 'text-[var(--text-faint)] hover:text-[var(--text-muted)]')
                 }
               >
                 <Icon size={12} />
-                <span>{t.label}</span>
+                <span>{t[td.labelKey]}</span>
                 {count !== null && count > 0 ? (
                   <span className="rounded bg-panel-3 px-1 text-[9.5px] tabular-nums text-[var(--text-muted)]">{count}</span>
                 ) : null}
@@ -608,12 +611,12 @@ function DetailsPanelComponent({
           })}
           <div className="flex-1" />
           <span className="max-w-[280px] truncate pr-1 text-[11.5px] text-[var(--text-faint)]">
-            {selected ? selected.name : 'Nenhum torrent selecionado'}
+            {selected ? selected.name : t.noTorrentSelected}
           </span>
           <button
             className="btn-icon !h-6 !w-6 shrink-0"
-            data-tip="Recolher painel de detalhes"
-            aria-label="Recolher painel de detalhes"
+            data-tip={t.collapseDetails}
+            aria-label={t.collapseDetails}
             onClick={onToggle}
           >
             <X size={13} />
@@ -622,15 +625,15 @@ function DetailsPanelComponent({
 
         <div className="min-h-0 flex-1 overflow-auto p-4">
           {!selected ? (
-            <EmptyList text="Selecione um torrent na lista para ver detalhes, arquivos, peers e velocidade." />
+            <EmptyList text={t.selectTorrentHint} />
           ) : tab === 'overview' ? (
-            <Overview torrent={selected} details={details} />
+            <Overview torrent={selected} details={details} t={t} locale={locale} />
           ) : tab === 'files' ? (
-            <Files torrent={selected} details={details} />
+            <Files torrent={selected} details={details} t={t} />
           ) : tab === 'peers' ? (
-            <Peers torrent={selected} />
+            <Peers torrent={selected} t={t} />
           ) : tab === 'trackers' ? (
-            <Trackers details={details} />
+            <Trackers details={details} t={t} />
           ) : (
             <SpeedGraph torrent={selected} />
           )}
@@ -701,7 +704,7 @@ function DetailsPanelComponent({
             <Activity size={12} className="shrink-0 text-accent" />
             <span className="shrink-0 text-[11.5px] font-medium text-[var(--text-muted)]">Detalhes</span>
             <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--text-faint)]">
-              Nenhum torrent selecionado
+              {t.noTorrentSelected}
             </span>
             <button
               className="btn-icon !h-6 !w-6 shrink-0"

@@ -3,6 +3,8 @@ import { AlertTriangle, FolderOpen, Loader2, Plug, RefreshCw, Trash2 } from 'luc
 import { engineApi } from '../lib/engine';
 import { pluginsApi, type PluginInfo, type StorePlugin } from '../lib/plugins';
 import { useAppStore } from '../store/appStore';
+import { useT } from '../i18n/useT';
+import type { Messages } from '../i18n';
 
 /**
  * Página de plugins: um card por plugin, venha ele do disco ou do catálogo
@@ -16,6 +18,7 @@ import { useAppStore } from '../store/appStore';
  * tick de polling do motor (1/s) re-renderizava a árvore inteira à toa.
  */
 export const PluginsPage = memo(function PluginsPage() {
+  const t = useT();
   const [plugins, setPlugins] = useState<PluginInfo[]>([]);
   const [root, setRoot] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
@@ -103,7 +106,7 @@ export const PluginsPage = memo(function PluginsPage() {
   const remove = useCallback(
     async (card: CardModel) => {
       const confirmed = await engineApi
-        .ask(`Excluir o plugin "${card.name}"? A pasta dele será apagada.`, 'Excluir plugin')
+        .ask(t.deletePluginConfirm(card.name), t.deletePlugin)
         .catch(() => false);
       if (!confirmed) return;
       setBusy('remove:' + card.id);
@@ -204,21 +207,21 @@ export const PluginsPage = memo(function PluginsPage() {
             <h2 className='text-[14px] font-semibold tracking-tight text-white'>Plugins</h2>
             <span className='rounded-full bg-panel-2 px-2 py-[1px] text-[10.5px] text-[var(--text-muted)]'>
               {!ready
-                ? 'carregando…'
+                ? t.loadingPlugins
                 : installedCount === 0
-                  ? 'nenhum instalado'
-                  : `${enabled} de ${installedCount} ligado${installedCount === 1 ? '' : 's'}`}
+                  ? t.noPluginsInstalled
+                  : t.pluginsEnabledCount(enabled, installedCount)}
             </span>
           </div>
           <p className='mt-1 text-[11.5px] text-[var(--text-muted)]'>
-            Extensões que rodam isoladas do app e só usam o que pedirem no manifesto.
+            {t.pluginsSubtitle}
           </p>
         </div>
         <div className='flex shrink-0 items-center gap-0.5 rounded-full border border-line bg-panel-2/60 p-[3px]'>
           <button
             className='flex h-7 w-7 items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:bg-panel-3 hover:text-white disabled:opacity-40'
-            data-tip='Recarregar plugins e catálogo'
-            aria-label='Recarregar plugins e catálogo'
+            data-tip={t.reloadPlugins}
+            aria-label={t.reloadPlugins}
             onClick={() => void refreshAll()}
             disabled={busy !== null}
           >
@@ -226,8 +229,8 @@ export const PluginsPage = memo(function PluginsPage() {
           </button>
           <button
             className='flex h-7 w-7 items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:bg-panel-3 hover:text-white'
-            data-tip='Abrir pasta de plugins'
-            aria-label='Abrir pasta de plugins'
+            data-tip={t.openPluginsFolder}
+            aria-label={t.openPluginsFolder}
             onClick={() => void pluginsApi.openDir()}
           >
             <FolderOpen size={13} />
@@ -265,13 +268,13 @@ export const PluginsPage = memo(function PluginsPage() {
               <div className='flex items-center gap-2'>
                 <div className='inline-flex items-center gap-0.5 rounded-full border border-line bg-panel-2/60 p-[3px]'>
                   <FilterTab
-                    label='Todos'
+                    label={t.filterAll}
                     count={cards.length}
                     active={filter === 'all'}
                     onClick={() => setFilter('all')}
                   />
                   <FilterTab
-                    label='Instalados'
+                    label={t.filterInstalled}
                     count={installedCount}
                     active={filter === 'installed'}
                     onClick={() => setFilter('installed')}
@@ -280,12 +283,10 @@ export const PluginsPage = memo(function PluginsPage() {
                 {!storeReady ? (
                   <span className='flex items-center gap-1.5 text-[10.5px] text-[var(--text-faint)]'>
                     <Loader2 size={11} className='animate-spin' />
-                    carregando catálogo…
-                  </span>
+                    {t.loadingCatalog}</span>
                 ) : updates > 0 ? (
                   <span className='rounded-full bg-[#f59e0b]/15 px-2 py-[1px] text-[10px] font-semibold text-[#fbbf24] ring-1 ring-[#f59e0b]/30'>
-                    {updates} atualizaç{updates === 1 ? 'ão' : 'ões'}
-                  </span>
+                    {t.updatesAvailable(updates)}</span>
                 ) : null}
               </div>
 
@@ -297,14 +298,12 @@ export const PluginsPage = memo(function PluginsPage() {
                     type='button'
                     className='shrink-0 underline'
                     onClick={() => void loadStore(true)}
-                  >
-                    tentar de novo
-                  </button>
+                  >{t.tryAgain}</button>
                 </div>
               ) : null}
 
               {visible.length === 0 ? (
-                <EmptyState filter={filter} root={root} />
+                <EmptyState filter={filter} root={root} t={t} />
               ) : (
                 visible.map((card) => (
                   <PluginCard
@@ -314,6 +313,7 @@ export const PluginsPage = memo(function PluginsPage() {
                     onToggle={toggle}
                     onInstall={install}
                     onRemove={remove}
+                    t={t}
                   />
                 ))
               )}
@@ -387,7 +387,7 @@ const FilterTab = memo(function FilterTab({
   );
 });
 
-function EmptyState({ filter, root }: { filter: Filter; root: string }) {
+function EmptyState({ filter, root, t }: { filter: Filter; root: string; t: Messages }) {
   const installedOnly = filter === 'installed';
   return (
     <div className='flex items-center gap-3 rounded-field border border-dashed border-line bg-panel-2/30 px-4 py-3'>
@@ -396,10 +396,10 @@ function EmptyState({ filter, root }: { filter: Filter; root: string }) {
       </span>
       <div className='min-w-0 flex-1'>
         <p className='text-[12.5px] font-medium text-white'>
-          {installedOnly ? 'Nenhum plugin instalado' : 'Nenhum plugin disponível'}
+          {installedOnly ? t.noPluginAvailable : t.noPluginAvailable}
         </p>
         <p className='mt-0.5 text-[11px] leading-relaxed text-[var(--text-muted)]'>
-          {installedOnly ? 'Veja a aba Todos ou coloque a pasta em ' : 'Coloque a pasta em '}
+          {installedOnly ? t.seeAllTabOrPlaceFolder : t.placeFolderIn}
           <code className='break-all rounded bg-panel-3 px-1 py-[1px] text-[10px] text-[#c4b5fd]'>
             {root || '...'}
           </code>
@@ -410,7 +410,7 @@ function EmptyState({ filter, root }: { filter: Filter; root: string }) {
         onClick={() => void pluginsApi.openDir()}
       >
         <FolderOpen size={12} />
-        <span>Abrir pasta</span>
+        <span>{t.openFolder}</span>
       </button>
     </div>
   );
@@ -428,12 +428,14 @@ const STATE_STYLE: Record<CardState, string> = {
   updating: 'bg-[#f59e0b]/15 text-[#fbbf24] ring-1 ring-[#f59e0b]/35 opacity-80',
 };
 
-const STATE_LABEL: Record<CardState, string> = {
-  installed: 'Instalado',
-  available: 'Disponível',
-  update: 'Atualizar',
-  updating: 'Atualizando',
-};
+function stateLabel(state: CardState, t: Messages): string {
+  switch (state) {
+    case 'installed': return t.installed;
+    case 'available': return t.available;
+    case 'update': return t.updateAction;
+    case 'updating': return t.updating;
+  }
+}
 
 type CardState = 'installed' | 'available' | 'update' | 'updating';
 
@@ -443,12 +445,14 @@ const PluginCard = memo(function PluginCard({
   onToggle,
   onInstall,
   onRemove,
+  t,
 }: {
   card: CardModel;
   busy: string | null;
   onToggle: (id: string, enabled: boolean) => void;
   onInstall: (id: string) => void;
   onRemove: (card: CardModel) => void;
+  t: Messages;
 }) {
   const broken = card.error !== null;
   const installing = busy === 'install:' + card.id;
@@ -540,12 +544,12 @@ const PluginCard = memo(function PluginCard({
               }}
               title={
                 state === 'available'
-                  ? 'Baixar e instalar'
+                  ? t.downloadAndInstall
                   : state === 'update'
-                    ? `Atualizar para v${card.catalogVersion ?? '?'}`
+                    ? t.updateToVersion(card.catalogVersion ?? '?')
                     : state === 'updating'
-                      ? 'Instalando…'
-                      : 'Já está na versão do catálogo'
+                      ? t.installing
+                      : t.alreadyOnCatalogVersion
               }
               className={
                 STATE_BASE +
@@ -555,14 +559,14 @@ const PluginCard = memo(function PluginCard({
               }
             >
               {state === 'updating' ? <Loader2 size={10} className='animate-spin' /> : null}
-              {STATE_LABEL[state]}
+              {stateLabel(state, t)}
             </button>
 
             <button
               type='button'
               disabled={!card.installed || !idle}
               onClick={() => onRemove(card)}
-              title={card.installed ? 'Excluir plugin' : 'Plugin não instalado'}
+              title={card.installed ? t.deletePlugin : t.pluginNotInstalled}
               aria-label={`Excluir ${card.name}`}
               className={
                 'flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-full transition-colors ' +
@@ -591,7 +595,7 @@ const PluginCard = memo(function PluginCard({
             type='button'
             role='switch'
             aria-checked={card.enabled}
-            aria-label={card.enabled ? 'Desligar plugin' : 'Ligar plugin'}
+            aria-label={card.enabled ? t.turnOffPlugin : t.turnOnPlugin}
             disabled={!idle || broken || toggling}
             onClick={() => onToggle(card.id, !card.enabled)}
             className={
@@ -626,9 +630,7 @@ const PluginCard = memo(function PluginCard({
       {/* rodapé: selo Official do que veio do catálogo */}
       {!broken && card.catalogVersion ? (
         <div className='mt-3 flex items-center gap-2.5 border-t border-line/60 pt-2.5'>
-          <span className='rounded-full bg-[#3b82f6]/15 px-2.5 py-[3px] text-[10.5px] font-semibold text-[#7db4ff] ring-1 ring-[#60a5fa]/25'>
-            Official
-          </span>
+          <span className='rounded-full bg-[#3b82f6]/15 px-2.5 py-[3px] text-[10.5px] font-semibold text-[#7db4ff] ring-1 ring-[#60a5fa]/25'>{t.official}</span>
         </div>
       ) : null}
     </div>

@@ -9,20 +9,21 @@ import {
   Globe,
   RotateCcw,
   Loader2,
-  FileSearch,
   ShieldAlert,
 } from 'lucide-react';
 import { useAppStore, defaultSettings, defaultUi, type UiSettings } from '../store/appStore';
+import { useT } from '../i18n/useT';
+import { LOCALE_OPTIONS, type Locale } from '../i18n';
 import type { Settings } from '../lib/types';
 
 type CatId = 'behavior' | 'downloads' | 'connection' | 'speed' | 'bittorrent';
 
-const cats: { id: CatId; label: string; icon: typeof Folder; title: string }[] = [
-  { id: 'behavior', label: 'Comportamento', icon: SlidersHorizontal, title: 'Comportamento' },
-  { id: 'downloads', label: 'Downloads', icon: ChevronsDown, title: 'Downloads' },
-  { id: 'connection', label: 'Conexão', icon: Network, title: 'Conexão' },
-  { id: 'speed', label: 'Velocidade', icon: Gauge, title: 'Velocidade' },
-  { id: 'bittorrent', label: 'BitTorrent', icon: Globe, title: 'BitTorrent' },
+const catIds: { id: CatId; icon: typeof Folder }[] = [
+  { id: 'behavior', icon: SlidersHorizontal },
+  { id: 'downloads', icon: ChevronsDown },
+  { id: 'connection', icon: Network },
+  { id: 'speed', icon: Gauge },
+  { id: 'bittorrent', icon: Globe },
 ];
 
 function Group({ children }: { children: React.ReactNode }) {
@@ -101,6 +102,7 @@ function NumberInput({
 }
 
 export function SettingsModal() {
+  const t = useT();
   const open = useAppStore((s) => s.settingsOpen);
   const close = useAppStore((s) => s.closeSettings);
   const settings = useAppStore((s) => s.settings);
@@ -117,6 +119,7 @@ export function SettingsModal() {
   const [draftUi, setDraftUi] = useState<UiSettings>(ui);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [cat, setCat] = useState<CatId>('behavior');
 
   useEffect(() => {
     if (open) {
@@ -138,9 +141,15 @@ export function SettingsModal() {
     return () => window.removeEventListener('keydown', onKey);
   }, [open, close, saving]);
 
-  const [cat, setCat] = useState<CatId>('behavior');
-
   if (!open) return null;
+
+  const catLabel: Record<CatId, string> = {
+    behavior: t.behavior,
+    downloads: t.downloads,
+    connection: t.connection,
+    speed: t.speed,
+    bittorrent: t.bittorrent,
+  };
 
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) =>
     setDraft((current) => ({ ...current, [key]: value }));
@@ -170,7 +179,7 @@ export function SettingsModal() {
   const save = async (restart = restartNeeded) => {
     setError(null);
     if (!draft.downloadDir.trim()) {
-      setError('Escolha uma pasta de download.');
+      setError(t.chooseDownloadFolderError);
       return;
     }
     setSaving(true);
@@ -178,7 +187,7 @@ export function SettingsModal() {
     const ok = await saveSettings(draft, restart);
     if (ok && liveChanged && !restart) await applyLiveSettings(draft);
     setSaving(false);
-    if (!ok) setError('Não foi possível salvar as configurações.');
+    if (!ok) setError(t.saveSettingsError);
   };
 
   return (
@@ -188,7 +197,7 @@ export function SettingsModal() {
         <button
           className="btn-icon absolute right-3 top-3 z-20 !h-7 !w-7"
           onClick={close}
-          aria-label="Fechar"
+          aria-label={t.close}
           disabled={saving}
         >
           <X size={15} />
@@ -196,10 +205,11 @@ export function SettingsModal() {
         <div className="flex min-h-0 flex-1">
           {/* barra lateral de categorias */}
           <nav className="flex w-[172px] shrink-0 flex-col gap-0.5 border-r border-line bg-panel-2/40 p-2">
-            <h2 className="px-2.5 pb-2 pt-1 text-[12px] font-semibold tracking-tight text-white">Configurações</h2>
-            {cats.map((c) => {
+            <h2 className="px-2.5 pb-2 pt-1 text-[12px] font-semibold tracking-tight text-white">{t.settingsTitle}</h2>
+            {catIds.map((c) => {
               const Icon = c.icon;
               const on = c.id === cat;
+              const label = catLabel[c.id];
               return (
                 <button
                   key={c.id}
@@ -213,7 +223,7 @@ export function SettingsModal() {
                     <span className="absolute left-0 top-1/2 h-[18px] w-[3px] -translate-y-1/2 rounded-r-full bg-accent" />
                   )}
                   <Icon size={15} className={on ? 'shrink-0 text-accent' : 'shrink-0 text-[var(--text-faint)]'} />
-                  <span className="min-w-0 flex-1 truncate text-left font-medium">{c.label}</span>
+                  <span className="min-w-0 flex-1 truncate text-left font-medium">{label}</span>
                 </button>
               );
             })}
@@ -224,18 +234,32 @@ export function SettingsModal() {
             <div className="w-full space-y-4">
               {cat === 'behavior' && (
                 <Group>
-                  <Sub>Lista</Sub>
-                  <Row label="Linhas alternadas" hint="Colorção zebrada na lista de torrents.">
+                  <Sub>{t.language}</Sub>
+                  <Row label={t.language} hint={t.languageHint}>
+                    <select
+                      value={draftUi.language}
+                      onChange={(e) => setDraftUi((u) => ({ ...u, language: e.target.value as Locale }))}
+                      className="input h-8 w-[180px] text-[12px]"
+                    >
+                      {LOCALE_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </Row>
+                  <Sub>{t.listSection}</Sub>
+                  <Row label={t.alternatingRows} hint={t.alternatingRowsHint}>
                     <Toggle
                       checked={draftUi.zebraRows}
                       onChange={(v) => setDraftUi((u) => ({ ...u, zebraRows: v }))}
                     />
                   </Row>
-                  <Sub>Nuvens</Sub>
-                  <Row label="Nuvens" hint="Nuvens translúcidas à deriva abaixo da lista.">
+                  <Sub>{t.cloudsSection}</Sub>
+                  <Row label={t.clouds} hint={t.cloudsHint}>
                     <Toggle checked={draftUi.clouds} onChange={(v) => setDraftUi((u) => ({ ...u, clouds: v }))} />
                   </Row>
-                  <Row label="Opacidade das nuvens" hint="Multiplicador sobre a transparência atual (0 = invisíveis).">
+                  <Row label={t.cloudOpacity} hint={t.cloudOpacityHint}>
                     <div
                       className={
                         'flex items-center gap-2.5 ' +
@@ -256,11 +280,11 @@ export function SettingsModal() {
                       </span>
                     </div>
                   </Row>
-                  <Sub>Barra superior</Sub>
-                  <Row label="LEDs de velocidade" hint="Matriz animada na pílula de velocidades do topo.">
+                  <Sub>{t.topBarSection}</Sub>
+                  <Row label={t.speedLeds} hint={t.speedLedsHint}>
                     <Toggle checked={draftUi.leds} onChange={(v) => setDraftUi((u) => ({ ...u, leds: v }))} />
                   </Row>
-                  <Row label="Brilho dos LEDs" hint="Multiplicador sobre a luminância da matriz (0 = apagados).">
+                  <Row label={t.ledBrightness} hint={t.ledBrightnessHint}>
                     <div
                       className={
                         'flex items-center gap-2.5 ' +
@@ -281,18 +305,15 @@ export function SettingsModal() {
                       </span>
                     </div>
                   </Row>
-                  <Sub>Remoção</Sub>
-                  <Row label="Confirmar antes de remover" hint="Pede confirmação ao tirar um torrent da lista.">
+                  <Sub>{t.removalSection}</Sub>
+                  <Row label={t.confirmBeforeRemoving} hint={t.confirmBeforeRemovingHint}>
                     <Toggle
                       checked={draftUi.confirmRemove}
                       onChange={(v) => setDraftUi((u) => ({ ...u, confirmRemove: v }))}
                     />
                   </Row>
-                  <Sub>Janela e bandeja</Sub>
-                  <Row
-                    label="Fechar para a bandeja"
-                    hint="Ao clicar em fechar, o app continua rodando na bandeja do sistema e segue baixando. Desligado, o X encerra o programa."
-                  >
+                  <Sub>{t.windowTraySection}</Sub>
+                  <Row label={t.closeToTray} hint={t.closeToTrayHint}>
                     <Toggle checked={draft.closeToTray} onChange={(v) => set('closeToTray', v)} />
                   </Row>
                 </Group>
@@ -300,8 +321,8 @@ export function SettingsModal() {
 
               {cat === 'downloads' && (
                 <Group>
-                  <Sub>Armazenamento</Sub>
-                  <Row label="Pasta padrão de download" hint="Aplicada aos próximos torrents adicionados.">
+                  <Sub>{t.storageSection}</Sub>
+                  <Row label={t.defaultDownloadFolder} hint={t.defaultDownloadFolderHint}>
                     <div className="flex items-center gap-2">
                       <input
                         type="text"
@@ -309,16 +330,13 @@ export function SettingsModal() {
                         onChange={(e) => set('downloadDir', e.target.value)}
                         className="input h-8 w-[240px] text-[12px]"
                       />
-                      <button className="btn-ghost !px-2 !py-1.5" onClick={() => void chooseDir()} data-tip="Escolher pasta" aria-label="Escolher pasta">
+                      <button className="btn-ghost !px-2 !py-1.5" onClick={() => void chooseDir()} data-tip={t.chooseFolder} aria-label={t.chooseFolder}>
                         <Folder size={13} />
                       </button>
                     </div>
                   </Row>
-                  <Sub>Fila de downloads</Sub>
-                  <Row
-                    label="Downloads simultâneos"
-                    hint="Quantos torrents baixam ao mesmo tempo; os demais esperam na fila. 0 = sem limite."
-                  >
+                  <Sub>{t.downloadQueueSection}</Sub>
+                  <Row label={t.simultaneousDownloads} hint={t.simultaneousDownloadsHint}>
                     <NumberInput
                       value={draft.maxActiveDownloads}
                       onChange={(v) => set('maxActiveDownloads', Math.max(0, Math.min(50, v || 0)))}
@@ -331,8 +349,8 @@ export function SettingsModal() {
 
               {cat === 'speed' && (
                 <Group>
-                  <Sub>Limites globais</Sub>
-                  <Row label="Limite de download" hint="0 = ilimitado.">
+                  <Sub>{t.globalLimitsSection}</Sub>
+                  <Row label={t.downloadLimit} hint={t.unlimitedHint}>
                     <NumberInput
                       value={draft.maxDownloadSpeed}
                       onChange={(v) => set('maxDownloadSpeed', Math.max(0, v || 0))}
@@ -340,7 +358,7 @@ export function SettingsModal() {
                       suffix="KB/s"
                     />
                   </Row>
-                  <Row label="Limite de upload" hint="0 = ilimitado.">
+                  <Row label={t.uploadLimit} hint={t.unlimitedHint}>
                     <NumberInput
                       value={draft.maxUploadSpeed}
                       onChange={(v) => set('maxUploadSpeed', Math.max(0, v || 0))}
@@ -354,8 +372,8 @@ export function SettingsModal() {
               {cat === 'connection' && (
                 <>
                   <Group>
-                    <Sub>Rede</Sub>
-                    <Row label="Porta de escuta" hint="Entra em vigor ao reiniciar o motor.">
+                    <Sub>{t.networkSection}</Sub>
+                    <Row label={t.listenPort} hint={t.listenPortHint}>
                       <NumberInput
                         value={draft.listenPort}
                         onChange={(v) => set('listenPort', Math.max(1024, Math.min(65535, v || 1024)))}
@@ -363,20 +381,17 @@ export function SettingsModal() {
                         max={65535}
                       />
                     </Row>
-                    <Row label="UPnP / NAT-PMP" hint="Tenta abrir a porta no roteador.">
+                    <Row label={t.upnp} hint={t.upnpHint}>
                       <Toggle checked={draft.upnp} onChange={(v) => set('upnp', v)} />
                     </Row>
-                    <Row label="IPv6" hint="Escuta também em IPv6 e usa nós DHT IPv6. Exige reinício.">
+                    <Row label={t.ipv6} hint={t.ipv6Hint}>
                       <Toggle checked={draft.ipv6} onChange={(v) => set('ipv6', v)} />
                     </Row>
-                    <Row label="uTP (UDP)" hint="Conexões uTP além de TCP. Ajuda com peers atrás de NAT. Exige reinício.">
+                    <Row label={t.utp} hint={t.utpHint}>
                       <Toggle checked={draft.utp} onChange={(v) => set('utp', v)} />
                     </Row>
-                    <Sub>Conexões</Sub>
-                    <Row
-                      label="Máximo de peers por torrent"
-                      hint="0 = padrão do motor (128). Aplicado a torrents adicionados depois do reinício."
-                    >
+                    <Sub>{t.connectionsSection}</Sub>
+                    <Row label={t.maxPeersPerTorrent} hint={t.maxPeersPerTorrentHint}>
                       <NumberInput
                         value={draft.maxPeersPerTorrent}
                         onChange={(v) => set('maxPeersPerTorrent', Math.max(0, Math.min(500, v || 0)))}
@@ -384,24 +399,22 @@ export function SettingsModal() {
                         max={500}
                       />
                     </Row>
-                    <Row label="Proxy SOCKS5" hint="Ex.: socks5://127.0.0.1:1080. Vazio = conexão direta.">
+                    <Row label={t.socks5Proxy} hint={t.socks5ProxyHint}>
                       <input
                         value={draft.proxyUrl}
                         onChange={(e) => set('proxyUrl', e.target.value)}
-                        placeholder="sem proxy"
+                        placeholder={t.noProxyPlaceholder}
                         spellCheck={false}
                         className="input h-8 w-[200px] text-[12px]"
                       />
                     </Row>
-                    <Sub>Privacidade</Sub>
-                    <Row
-                      label="Lista de bloqueio de IPs"
-                      hint="Arquivo .txt/.gz no formato P2P. Vale para conexões de entrada e saída.">
+                    <Sub>{t.privacySection}</Sub>
+                    <Row label={t.ipBlocklist} hint={t.ipBlocklistHint}>
                       <div className="flex items-center gap-2">
                         <input
                           value={draft.blocklistPath}
                           onChange={(e) => set('blocklistPath', e.target.value)}
-                          placeholder="nenhum arquivo"
+                          placeholder={t.noFilePlaceholder}
                           spellCheck={false}
                           className="input h-8 w-[200px] text-[12px]"
                         />
@@ -410,30 +423,21 @@ export function SettingsModal() {
                   </Group>
 
                   <p className="max-w-[480px] text-[10.5px] leading-relaxed text-[var(--text-faint)]">
-                    Porta em uso pelo motor: {stats.port ?? '—'}
-                    {stats.port !== null && stats.port !== settings.listenPort
-                      ? ' (a porta configurada estava ocupada)'
-                      : ''}
-                    {stats.dhtNodes !== null ? ' · nós DHT: ' + stats.dhtNodes : ''}
+                    {t.portInUse(stats.port)}
+                    {stats.port !== null && stats.port !== settings.listenPort ? t.portOccupied : ''}
+                    {stats.dhtNodes !== null ? t.dhtNodes(stats.dhtNodes) : ''}
                   </p>
                   {pendingRestart.length > 0 && (
                     <div className="max-w-[480px] rounded-lg border border-amber-400/25 bg-amber-400/[0.07] px-3 py-2.5 text-[11.5px] text-amber-200/90">
                       <div className="flex items-start gap-2">
                         <ShieldAlert size={13} className="mt-[1px] shrink-0" />
                         <div className="space-y-1">
-                          <p>
-                            Aguardando reinício do motor: {pendingRestart.join(', ')}.
-                          </p>
-                          <p className="text-[var(--text-faint)]">
-                            Os torrents voltam da mesma pasta, sem rechecar.
-                          </p>
+                          <p>{t.pendingRestartTitle(pendingRestart.join(', '))}</p>
+                          <p className="text-[var(--text-faint)]">{t.pendingRestartHint}</p>
                         </div>
                       </div>
-                      <button
-                        className="btn-ghost mt-2 !h-7 !text-[11.5px]"
-                        onClick={() => void restartEngine()}
-                      >
-                        Reiniciar motor agora
+                      <button className="btn-ghost mt-2 !h-7 !text-[11.5px]" onClick={() => void restartEngine()}>
+                        {t.restartEngineNow}
                       </button>
                     </div>
                   )}
@@ -442,11 +446,11 @@ export function SettingsModal() {
 
               {cat === 'bittorrent' && (
                 <Group>
-                  <Sub>Descoberta de peers</Sub>
-                  <Row label="DHT (Distributed Hash Table)" hint="Encontra peers sem depender só de trackers. Exige reinício.">
+                  <Sub>{t.peerDiscovery}</Sub>
+                  <Row label={t.dhtLabel} hint={t.dhtHint}>
                     <Toggle checked={draft.dht} onChange={(v) => set('dht', v)} />
                   </Row>
-                  <Row label="LSD (Local Service Discovery)" hint="Descobre peers na rede local. Exige reinício.">
+                  <Row label={t.lsdLabel} hint={t.lsdHint}>
                     <Toggle checked={draft.lsd} onChange={(v) => set('lsd', v)} />
                   </Row>
                 </Group>
@@ -474,25 +478,25 @@ export function SettingsModal() {
             }}
           >
             <RotateCcw size={12} />
-            <span>Restaurar padrões</span>
+            <span>{t.restoreDefaults}</span>
           </button>
           <div className="flex items-center gap-2">
             <button className="btn-ghost" onClick={close} disabled={saving}>
-              Cancelar
+              {t.cancel}
             </button>
             {restartNeeded && (
               <button
                 className="btn-ghost"
                 onClick={() => void save(false)}
                 disabled={saving}
-                data-tip="Salva tudo, mas só aplica agora o que não exige reinício"
+                data-tip={t.saveLaterTip}
               >
-                Salvar depois
+                {t.saveLater}
               </button>
             )}
             <button className="btn-primary" onClick={() => void save(restartNeeded)} disabled={saving}>
               {saving && <Loader2 size={13} className="animate-spin" />}
-              {restartNeeded ? 'Salvar e reiniciar' : 'Salvar alterações'}
+              {restartNeeded ? t.saveAndRestart : t.saveChanges}
             </button>
           </div>
         </div>

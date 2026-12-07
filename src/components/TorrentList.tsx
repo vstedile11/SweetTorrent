@@ -9,6 +9,8 @@ import { ContextMenu, type MenuItem } from './ContextMenu';
 import type { Torrent } from '../lib/types';
 import type { PluginAction, PluginUiContribution } from '../lib/plugins';
 import { runPluginAction } from '../lib/pluginBridge';
+import { useT, useLocale } from '../i18n/useT';
+import type { Messages } from '../i18n';
 
 /* ícones que um plugin pode pedir num botão de interface — nomes curtos, o
    resto cai em Plug. O app não renderiza SVG arbitrário de plugin. */
@@ -45,8 +47,19 @@ type ColId =
   | 'peers'
   | 'remaining';
 
+type ColTitleKey =
+  | 'colName'
+  | 'colSize'
+  | 'colProgress'
+  | 'colStatus'
+  | 'colDown'
+  | 'colUp'
+  | 'colSeeds'
+  | 'colPeers'
+  | 'colRemaining';
+
 interface ColDef {
-  title: string;
+  titleKey: ColTitleKey;
   align: 'left' | 'right';
   min: number;
   default: number;
@@ -54,15 +67,15 @@ interface ColDef {
 }
 
 const COL_DEFS: Record<ColId, ColDef> = {
-  name: { title: 'Nome', align: 'left', min: 160, default: 420, resizable: true },
-  size: { title: 'Tamanho', align: 'right', min: 60, default: 90, resizable: true },
-  progress: { title: 'Progresso', align: 'left', min: 140, default: 210, resizable: true },
-  status: { title: 'Status', align: 'left', min: 70, default: 90, resizable: true },
-  down: { title: 'Down', align: 'right', min: 60, default: 90, resizable: true },
-  up: { title: 'Up', align: 'right', min: 60, default: 75, resizable: true },
-  seeds: { title: 'Sementes', align: 'right', min: 56, default: 140, resizable: true },
-  peers: { title: 'Pares', align: 'right', min: 48, default: 85, resizable: true },
-  remaining: { title: 'Restante', align: 'right', min: 60, default: 90, resizable: true },
+  name: { titleKey: 'colName', align: 'left', min: 160, default: 420, resizable: true },
+  size: { titleKey: 'colSize', align: 'right', min: 60, default: 90, resizable: true },
+  progress: { titleKey: 'colProgress', align: 'left', min: 140, default: 210, resizable: true },
+  status: { titleKey: 'colStatus', align: 'left', min: 70, default: 90, resizable: true },
+  down: { titleKey: 'colDown', align: 'right', min: 60, default: 90, resizable: true },
+  up: { titleKey: 'colUp', align: 'right', min: 60, default: 75, resizable: true },
+  seeds: { titleKey: 'colSeeds', align: 'right', min: 56, default: 140, resizable: true },
+  peers: { titleKey: 'colPeers', align: 'right', min: 48, default: 85, resizable: true },
+  remaining: { titleKey: 'colRemaining', align: 'right', min: 60, default: 90, resizable: true },
 };
 
 const DEFAULT_ORDER: ColId[] = ['name', 'progress', 'size', 'status', 'seeds', 'peers', 'down', 'up', 'remaining'];
@@ -160,6 +173,8 @@ function Bar({ torrent }: { torrent: Torrent }) {
 }
 
 function Cell({ id, torrent }: { id: ColId; torrent: Torrent }) {
+  const t = useT();
+  const locale = useLocale();
   switch (id) {
     case 'name':
       return (
@@ -174,7 +189,7 @@ function Cell({ id, torrent }: { id: ColId; torrent: Torrent }) {
             ))}
           </div>
           {torrent.size === 0 && torrent.status !== 'error' && (
-            <p className="mt-0.5 text-[10px] text-[var(--text-faint)]">Aguardando metadados do torrent…</p>
+            <p className="mt-0.5 text-[10px] text-[var(--text-faint)]">{t.waitingForMetadata}</p>
           )}
         </div>
       );
@@ -186,15 +201,13 @@ function Cell({ id, torrent }: { id: ColId; torrent: Torrent }) {
       // "Na fila" é estado real do motor (esperando vaga), não pausa do usuário.
       if (torrent.queued && torrent.status !== 'seeding') {
         return (
-          <span className="text-amber" data-tip="Esperando uma vaga na fila de downloads" aria-label="Esperando uma vaga na fila de downloads">
-            Na fila
-          </span>
+          <span className="text-amber" data-tip={t.queuedTip} aria-label={t.queuedTip}>{t.queued}</span>
         );
       }
       return (
         <span className={statusColor(torrent.status)} data-tip={torrent.error ?? undefined}>
-          {statusTone(torrent.status).label}
-          {torrent.userPaused && torrent.status === 'paused' ? ' (você)' : ''}
+          {statusTone(torrent.status, t).label}
+          {torrent.userPaused && torrent.status === 'paused' ? t.youSuffix : ''}
         </span>
       );
     case 'down':
@@ -224,27 +237,28 @@ function Cell({ id, torrent }: { id: ColId; torrent: Torrent }) {
         </>
       );
     case 'remaining':
-      return <>{torrent.status === 'seeding' ? '—' : formatEta(torrent.etaSeconds)}</>;
+      return <>{torrent.status === 'seeding' ? '—' : formatEta(torrent.etaSeconds, locale)}</>;
   }
 }
 
 /* ícone colorido à esquerda da linha: o estado atual do torrent num relance */
 function StatusIcon({ torrent }: { torrent: Torrent }) {
+  const t = useT();
   if (torrent.status === 'error')
-    return <AlertTriangle size={13} className="shrink-0 text-coral" data-tip="Erro" />;
+    return <AlertTriangle size={13} className="shrink-0 text-coral" data-tip={t.error} />;
   if (torrent.status === 'checking')
-    return <ShieldCheck size={13} className="shrink-0 text-amber" data-tip="Verificando integridade" />;
+    return <ShieldCheck size={13} className="shrink-0 text-amber" data-tip={t.checkingIntegrity} />;
   if (torrent.queued && torrent.status !== 'seeding')
-    return <Clock size={13} className="shrink-0 text-amber" data-tip="Na fila, esperando vaga" />;
+    return <Clock size={13} className="shrink-0 text-amber" data-tip={t.waitingInQueue} />;
   switch (torrent.status) {
     case 'downloading':
-      return <Download size={13} className="shrink-0 text-accent" data-tip="Baixando" />;
+      return <Download size={13} className="shrink-0 text-accent" data-tip={t.statusDownloading} />;
     case 'seeding':
-      return <Upload size={13} className="shrink-0 text-green" data-tip="Semeando" />;
+      return <Upload size={13} className="shrink-0 text-green" data-tip={t.statusSeeding} />;
     case 'paused':
-      return <Pause size={13} className="shrink-0 text-[#5b6472]" data-tip="Pausado" />;
+      return <Pause size={13} className="shrink-0 text-[#5b6472]" data-tip={t.statusPaused} />;
     default:
-      return <Play size={13} className="shrink-0 text-[#5b6472]" data-tip="Em espera" />;
+      return <Play size={13} className="shrink-0 text-[#5b6472]" data-tip={t.waiting} />;
   }
 }
 
@@ -322,6 +336,8 @@ function TorrentListComponent({
   uiActions?: PluginUiContribution[];
   onPluginUi?: (contrib: PluginUiContribution, rect: DOMRect) => void;
 }) {
+  const t = useT();
+  const locale = useLocale();
   const [menu, setMenu] = useState<{ x: number; y: number; hash: string } | null>(null);
   const torrents = useAppStore((s) => s.torrents);
   const filter = useAppStore((s) => s.filter);
@@ -536,37 +552,37 @@ function TorrentListComponent({
   const menuItems: MenuItem[] = menuTorrent
     ? [
         menuTorrent.status === 'paused'
-          ? { label: 'Retomar', icon: <Play size={13} />, onClick: () => void resumeTorrent(menuTorrent.infoHash) }
+          ? { label: t.resume, icon: <Play size={13} />, onClick: () => void resumeTorrent(menuTorrent.infoHash) }
           : {
-              label: 'Pausar',
+              label: t.pause,
               icon: <Pause size={13} />,
               disabled: menuTorrent.status === 'error',
               onClick: () => void pauseTorrent(menuTorrent.infoHash),
             },
         {
-          label: 'Verificar integridade',
+          label: t.verifyIntegrity,
           icon: <ShieldCheck size={13} />,
           disabled: menuTorrent.status === 'checking',
           onClick: () => void recheckTorrent(menuTorrent.infoHash),
         },
         {
-          label: 'Abrir pasta de destino',
+          label: t.openDestinationFolder,
           icon: <FolderOpen size={13} />,
           disabled: !menuTorrent.savePath,
           onClick: () => void revealTorrent(menuTorrent.infoHash),
         },
         {
-          label: 'Copiar link magnet',
+          label: t.copyMagnetLink,
           icon: <Link2 size={13} />,
           onClick: () => void navigator.clipboard?.writeText(menuTorrent.magnet),
         },
         {
-          label: 'Copiar info hash',
+          label: t.copyInfoHash,
           icon: <Hash size={13} />,
           onClick: () => void navigator.clipboard?.writeText(menuTorrent.infoHash),
         },
         {
-          label: 'Remover',
+          label: t.remove,
           icon: <Trash2 size={13} />,
           danger: true,
           onClick: () => void confirmRemoveTorrent(menuTorrent.infoHash),
@@ -593,19 +609,19 @@ function TorrentListComponent({
       <div className="flex items-center gap-1 border-b border-line px-3 py-2">
         <button className="btn-primary !px-3 !py-1.5" onClick={() => openAddModal()}>
           <Plus size={14} />
-          <span>Adicionar</span>
+          <span>{t.addTorrent}</span>
         </button>
         <div className="mx-1.5 h-5 w-px bg-line" />
-        <button className="btn-icon" data-tip="Adicionar link magnet" aria-label="Adicionar link magnet" onClick={() => openAddModal()}>
+        <button className="btn-icon" data-tip={t.addMagnetTip} aria-label={t.addMagnetTip} onClick={() => openAddModal()}>
           <Link2 size={15} />
         </button>
-        <button className="btn-icon" data-tip="Abrir arquivo .torrent" aria-label="Abrir arquivo .torrent" onClick={() => void pickTorrentFile()}>
+        <button className="btn-icon" data-tip={t.openTorrentFileTip} aria-label={t.openTorrentFileTip} onClick={() => void pickTorrentFile()}>
           <FilePlus2 size={15} />
         </button>
         <div className="mx-1.5 h-5 w-px bg-line" />
         <button
           className="btn-icon"
-          data-tip="Retomar torrent selecionado" aria-label="Retomar torrent selecionado"
+          data-tip={t.resumeSelected} aria-label={t.resumeSelected}
           disabled={!canResume}
           onClick={() => selected && void resumeTorrent(selected.infoHash)}
         >
@@ -613,7 +629,7 @@ function TorrentListComponent({
         </button>
         <button
           className="btn-icon"
-          data-tip="Pausar torrent selecionado" aria-label="Pausar torrent selecionado"
+          data-tip={t.pauseSelected} aria-label={t.pauseSelected}
           disabled={!canPause}
           onClick={() => selected && void pauseTorrent(selected.infoHash)}
         >
@@ -629,7 +645,7 @@ function TorrentListComponent({
         </button>
         <button
           className="btn-icon"
-          data-tip="Remover" aria-label="Remover"
+          data-tip={t.removeTip} aria-label={t.removeTip}
           disabled={!selected}
           onClick={() => selected && void confirmRemoveTorrent(selected.infoHash)}
         >
@@ -637,7 +653,7 @@ function TorrentListComponent({
         </button>
         <button
           className="btn-icon"
-          data-tip="Abrir pasta de destino" aria-label="Abrir pasta de destino"
+          data-tip={t.openDestination} aria-label={t.openDestination}
           disabled={!selected || !selected.savePath}
           onClick={() => selected && void revealTorrent(selected.infoHash)}
         >
@@ -661,7 +677,7 @@ function TorrentListComponent({
           );
         })}
         <span className="text-[11px] tabular-nums text-[var(--text-faint)]">
-          {filtered.length} {filtered.length === 1 ? 'torrent' : 'torrents'}
+          {t.torrentCount(filtered.length)}
         </span>
       </div>
 
@@ -690,17 +706,17 @@ function TorrentListComponent({
                 >
                   <span
                     onPointerDown={(e) => startReorder(c.id, e)}
-                    data-tip="Arraste para reordenar" aria-label="Arraste para reordenar"
+                    data-tip={t.reorderColumn} aria-label={t.reorderColumn}
                     className={
                       'th cursor-grab min-w-0 truncate rounded px-1 py-0.5 transition-colors hover:text-[var(--text-muted)] active:cursor-grabbing ' +
                       (dragging ? '!text-white' : '')
                     }
                   >
-                    {def.title}
+                    {t[def.titleKey]}
                   </span>
                   <span
                     onPointerDown={(e) => startResize(c.id, e)}
-                    data-tip="Arraste para redimensionar" aria-label="Arraste para redimensionar"
+                    data-tip={t.resizeColumn} aria-label={t.resizeColumn}
                     className="absolute -right-[7px] -top-1.5 -bottom-1.5 z-20 w-3.5 cursor-col-resize"
                   >
                     <span className="absolute left-1/2 top-0 h-full w-px -translate-x-1/2 bg-line transition-colors duration-150 group-hover/th:bg-accent" />
@@ -725,27 +741,27 @@ function TorrentListComponent({
               <div>
                 <p className="text-[13px] font-medium text-[#dfe4ea]">
                   {engine.state === 'starting'
-                    ? 'Iniciando o motor de torrents'
+                    ? t.engineStarting
                     : engine.state === 'error' || engine.state === 'unavailable'
-                      ? 'Motor de torrents indisponível'
+                      ? t.engineUnavailable
                       : search
-                        ? 'Nenhum resultado para "' + search + '"'
+                        ? t.noResultsFor(search)
                         : torrents.length > 0
-                          ? 'Nenhum torrent neste filtro'
-                          : 'Nenhum torrent ainda'}
+                          ? t.noTorrentsInFilter
+                          : t.noTorrentsYet}
                 </p>
                 <p className="mt-1 max-w-sm text-[11.5px] leading-relaxed text-[var(--text-faint)]">
                   {engine.state === 'starting'
-                    ? 'Os torrents aparecerão aqui assim que o motor estiver pronto.'
+                    ? t.engineStartingHint
                     : engine.state === 'error' || engine.state === 'unavailable'
                       ? (engine.message ?? 'Não foi possível iniciar o motor. Veja os detalhes no rodapé.')
                       : search
-                        ? 'Tente outro termo de busca.'
+                        ? t.noResultsHint
                         : torrents.length > 0
-                          ? 'Troque o filtro para ver os outros torrents.'
+                          ? t.noTorrentsInFilterHint
                           : engineReady
-                            ? 'Clique em Adicionar e cole um link magnet ou abra um arquivo .torrent.'
-                            : 'Aguarde a inicialização do motor.'}
+                            ? t.addFirstTorrentHint
+                            : t.waitForEngineHint}
                 </p>
               </div>
             </div>

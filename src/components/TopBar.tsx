@@ -5,6 +5,7 @@ import { useAppStore } from '../store/appStore';
 import { formatSpeed } from '../lib/format';
 import type { PluginUiContribution } from '../lib/plugins';
 import type { AppUpdateInfo } from '../lib/engine';
+import { useT } from '../i18n/useT';
 
 const SLOT_ICONS: Record<string, typeof Plug> = {
   shield: ShieldCheck,
@@ -281,6 +282,7 @@ function SearchPillBar({
   const setSearch = useAppStore((s) => s.setSearch);
   const stats = useAppStore((s) => s.stats);
   const ui = useAppStore((s) => s.ui);
+  const t = useT();
 
   const ratesRef = useRef({ down: 0, up: 0, gain: 1 });
   ratesRef.current = { down: stats.downloadRate, up: stats.uploadRate, gain: ui.ledBrightness };
@@ -292,13 +294,13 @@ function SearchPillBar({
       <input
         value={search}
         onChange={(e) => setSearch(e.target.value)}
-        placeholder="Buscar torrents..."
+        placeholder={t.searchTorrents}
         className="no-focus-ring h-full min-w-0 flex-1 bg-transparent text-[13px] text-[var(--text)] outline-none placeholder:text-[var(--text-faint)]"
       />
 
       {/* pílula de velocidades unida à direita da busca */}
       <div
-        data-tip="Velocidades globais (download · upload)"
+        data-tip={t.globalSpeedsTip}
         className="relative flex h-7 shrink-0 items-center gap-2 overflow-hidden whitespace-nowrap rounded-full bg-panel-3/90 px-2.5 text-[11px] tabular-nums ring-1 ring-white/[0.05]"
       >
         {ui.leds && <SpeedMatrix ratesRef={ratesRef} />}
@@ -348,6 +350,7 @@ function SearchPillBar({
 }
 
 function WindowControls() {
+  const t = useT();
   const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {
@@ -376,24 +379,24 @@ function WindowControls() {
     <div className="flex items-center gap-0.5">
       <button
         className={btn}
-        data-tip="Minimizar"
-        aria-label="Minimizar"
+        data-tip={t.minimize}
+        aria-label={t.minimize}
         onClick={() => isTauri && getCurrentWindow().minimize()}
       >
         <Minus size={14} />
       </button>
       <button
         className={btn}
-        data-tip={maximized ? 'Restaurar' : 'Maximizar'}
-        aria-label={maximized ? 'Restaurar' : 'Maximizar'}
+        data-tip={maximized ? t.restore : t.maximize}
+        aria-label={maximized ? t.restore : t.maximize}
         onClick={() => isTauri && getCurrentWindow().toggleMaximize()}
       >
         {maximized ? <Copy size={12} /> : <Square size={12} />}
       </button>
       <button
         className={`${btn} hover:bg-[#c42b1c] hover:text-white`}
-        data-tip="Fechar"
-        aria-label="Fechar"
+        data-tip={t.close}
+        aria-label={t.close}
         onClick={() => isTauri && getCurrentWindow().close()}
       >
         <X size={14} />
@@ -413,6 +416,7 @@ export function TopBar({
   appUpdate?: AppUpdateInfo | null;
   onOpenAppUpdate?: () => void;
 }) {
+  const t = useT();
   return (
     <header
       data-tauri-drag-region
@@ -438,10 +442,8 @@ export function TopBar({
             type="button"
             onClick={onOpenAppUpdate}
             className="h-7 rounded-md bg-[#2b7fff] px-2.5 text-[11px] font-semibold tracking-wide text-white shadow-sm transition-colors hover:bg-[#4b8fff] focus:outline-none focus:ring-2 focus:ring-[#2b7fff]/40"
-            title={`Atualizar para ${appUpdate.latest_version} (atual: ${appUpdate.current_version}) — clique para instalar`}
-          >
-            ATUALIZAR
-          </button>
+            title={t.updateAvailableTitle(appUpdate.latest_version, appUpdate.current_version)}
+          >{t.updateButton}</button>
         )}
         {isTauri && <WindowControls />}
       </div>

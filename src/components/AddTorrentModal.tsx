@@ -19,6 +19,7 @@ import { useAppStore } from '../store/appStore';
 import { engineApi } from '../lib/engine';
 import { formatBytes, shortHash } from '../lib/format';
 import type { PreviewFile, TorrentPreview } from '../lib/types';
+import { useT } from '../i18n/useT';
 
 type Tab = 'magnet' | 'file';
 
@@ -94,6 +95,7 @@ function CheckBox({ state }: { state: 'on' | 'off' | 'some' }) {
 /* ── modal ──────────────────────────────────────────────────────────────── */
 
 export function AddTorrentModal() {
+  const t = useT();
   const open = useAppStore((s) => s.addModalOpen);
   const close = useAppStore((s) => s.closeAddModal);
   const previewTorrent = useAppStore((s) => s.previewTorrent);
@@ -212,14 +214,14 @@ export function AddTorrentModal() {
     const kind: Tab = tab;
     const value = tab === 'magnet' ? magnet.trim() : filePath;
     if (!value) {
-      setError(tab === 'magnet' ? 'Cole um link magnet.' : 'Escolha um arquivo .torrent.');
+      setError(tab === 'magnet' ? t.pasteMagnetError : t.chooseTorrentFileError);
       return;
     }
     setPreviewing(true);
     const result = await previewTorrent(kind, value);
     setPreviewing(false);
     if (!result.ok || !result.preview) {
-      setError(result.error ?? 'Não foi possível ler os metadados.');
+      setError(result.error ?? t.couldNotReadMetadata);
       return;
     }
     setPreview(result.preview);
@@ -261,7 +263,7 @@ export function AddTorrentModal() {
       all ? null : [...selected],
       start,
     );
-    if (!result.ok) setError(result.error ?? 'Não foi possível adicionar.');
+    if (!result.ok) setError(result.error ?? t.couldNotAdd);
   };
 
   const chooseFile = async () => {
@@ -349,9 +351,9 @@ export function AddTorrentModal() {
               <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent/15 text-accent">
                 <Link2 size={15} />
               </div>
-              <h2 className="text-[15px] font-semibold tracking-tight text-white">Adicionar torrent</h2>
+              <h2 className="text-[15px] font-semibold tracking-tight text-white">{t.addTorrentTitle}</h2>
             </div>
-            <button className="btn-icon" onClick={close} aria-label="Fechar" disabled={busy || previewing}>
+            <button className="btn-icon" onClick={close} aria-label={t.close} disabled={busy || previewing}>
               <X size={15} />
             </button>
           </div>
@@ -392,7 +394,7 @@ export function AddTorrentModal() {
 
             {tab === 'magnet' ? (
               <>
-                <label className="mb-1.5 block text-[12px] font-medium text-[var(--text-muted)]">Link magnet</label>
+                <label className="mb-1.5 block text-[12px] font-medium text-[var(--text-muted)]">{t.magnetLink}</label>
                 <textarea
                   value={magnet}
                   onChange={(e) => {
@@ -410,7 +412,7 @@ export function AddTorrentModal() {
                   disabled={busy || previewing}
                 />
                 <p className="mt-1.5 text-[11px] text-[var(--text-faint)]">
-                  Nome, tamanho e arquivos são lidos antes de adicionar. Links que não são magnet não são aceitos.
+                  {t.magnetReadHint}
                 </p>
               </>
             ) : (
@@ -429,12 +431,12 @@ export function AddTorrentModal() {
                       {filePath ? filePath.split(/[\\/]/).pop() : 'Escolher arquivo .torrent'}
                     </span>
                     <span className="block truncate text-[10.5px] text-[var(--text-faint)]">
-                      {filePath || 'Nenhum arquivo selecionado'}
+                      {filePath || t.noFileSelected}
                     </span>
                   </span>
                 </button>
                 <p className="mt-1.5 text-[11px] text-[var(--text-faint)]">
-                  O arquivo é lido pelo motor local — nada é enviado para a internet.
+                  {t.torrentLocalHint}
                 </p>
               </>
             )}
@@ -451,20 +453,18 @@ export function AddTorrentModal() {
               {previewing ? (
                 <span className="flex items-center gap-1.5">
                   <Loader2 size={11} className="animate-spin" />
-                  Lendo metadados do torrent…
+                  {t.readingMetadata}
                 </span>
               ) : (
                 <>
-                  <span className="kbd-hint">Ctrl+Enter</span> para continuar
+                  <span className="kbd-hint">Ctrl+Enter</span> {t.ctrlEnterContinue}
                 </>
               )}
             </p>
-            <button className="btn-ghost" onClick={close} disabled={busy || previewing}>
-              Cancelar
-            </button>
+            <button className="btn-ghost" onClick={close} disabled={busy || previewing}>{t.cancel}</button>
             <button className="btn-primary" onClick={() => void handleContinue()} disabled={busy || previewing}>
               {previewing ? <Loader2 size={13} className="animate-spin" /> : <Link2 size={13} />}
-              Continuar
+              {t.continue}
             </button>
           </div>
         </div>
@@ -487,7 +487,7 @@ export function AddTorrentModal() {
             </div>
             <h2 className="min-w-0 truncate text-[15px] font-semibold tracking-tight text-white">{preview.name}</h2>
           </div>
-          <button className="btn-icon shrink-0" onClick={close} aria-label="Fechar" disabled={busy}>
+          <button className="btn-icon shrink-0" onClick={close} aria-label={t.close} disabled={busy}>
             <X size={15} />
           </button>
         </div>
@@ -496,17 +496,17 @@ export function AddTorrentModal() {
           {/* coluna esquerda */}
           <div className="flex w-[320px] shrink-0 flex-col gap-5 overflow-auto border-r border-line p-5">
             <div>
-              <label className="mb-1.5 block text-[12px] font-medium text-[var(--text-muted)]">Salvar em</label>
+              <label className="mb-1.5 block text-[12px] font-medium text-[var(--text-muted)]">{t.saveTo}</label>
               <div className="flex items-center gap-1.5">
                 <input
                   type="text"
                   value={folder}
                   onChange={(e) => setFolder(e.target.value)}
-                  placeholder="Pasta de download"
+                  placeholder={t.downloadFolderPlaceholder}
                   className="input h-8 min-w-0 flex-1 px-2.5 text-[12px]"
                   disabled={busy}
                 />
-                <button className="btn-ghost !px-2 !py-1.5" onClick={() => void pickFolder()} data-tip="Escolher pasta" aria-label="Escolher pasta" disabled={busy}>
+                <button className="btn-ghost !px-2 !py-1.5" onClick={() => void pickFolder()} data-tip={t.chooseFolder} aria-label={t.chooseFolder} disabled={busy}>
                   <FolderOpen size={13} />
                 </button>
               </div>
@@ -522,9 +522,7 @@ export function AddTorrentModal() {
               />
               <span className="flex h-[15px] w-[15px] items-center justify-center rounded-[4px] border border-[#3a414c] bg-panel-3 text-transparent transition-colors peer-checked:border-accent peer-checked:bg-accent peer-checked:text-white peer-disabled:opacity-40">
                 <Check size={11} strokeWidth={3} />
-              </span>
-              Criar subpasta
-            </label>
+              </span>{t.createSubfolder}</label>
 
             <label className="flex cursor-pointer items-center gap-2.5 text-[12.5px] text-[#dfe4ea]">
               <input
@@ -535,29 +533,27 @@ export function AddTorrentModal() {
               />
               <span className="flex h-[15px] w-[15px] items-center justify-center rounded-[4px] border border-[#3a414c] bg-panel-3 text-transparent transition-colors peer-checked:border-accent peer-checked:bg-accent peer-checked:text-white">
                 <Check size={11} strokeWidth={3} />
-              </span>
-              Iniciar torrent
-            </label>
+              </span>{t.startTorrent}</label>
 
             <div className="mt-auto rounded-field border border-line bg-panel-2/60 p-3.5">
               <p className="mb-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-faint)]">
-                Informações do torrent
+                {t.torrentInfo}
               </p>
               <dl className="space-y-1.5 text-[11.5px]">
                 <div className="flex justify-between gap-3">
-                  <dt className="text-[var(--text-faint)]">Tamanho</dt>
+                  <dt className="text-[var(--text-faint)]">{t.colSize}</dt>
                   <dd className="tabular-nums text-[#dfe4ea]">{formatBytes(preview.totalSize)}</dd>
                 </div>
                 <div className="flex justify-between gap-3">
-                  <dt className="text-[var(--text-faint)]">Selecionado</dt>
+                  <dt className="text-[var(--text-faint)]">{t.selectedSize}</dt>
                   <dd className="tabular-nums text-accent">{formatBytes(selectedSize)}</dd>
                 </div>
                 <div className="flex justify-between gap-3">
-                  <dt className="text-[var(--text-faint)]">Arquivos</dt>
+                  <dt className="text-[var(--text-faint)]">{t.filesCount}</dt>
                   <dd className="tabular-nums text-[#dfe4ea]">{preview.files.length}</dd>
                 </div>
                 <div className="flex justify-between gap-3">
-                  <dt className="text-[var(--text-faint)]">Hash v1</dt>
+                  <dt className="text-[var(--text-faint)]">{t.hashV1}</dt>
                   <dd className="truncate font-mono text-[10.5px] text-[var(--text-muted)]" data-tip={preview.infoHash}>
                     {shortHash(preview.infoHash, 12)}
                   </dd>
@@ -572,29 +568,25 @@ export function AddTorrentModal() {
               <button
                 className="rounded-md border border-line bg-panel-3 px-2.5 py-1 text-[11.5px] font-medium text-[#dfe4ea] transition-colors hover:border-accent/45 hover:bg-panel-2 hover:text-white"
                 onClick={() => preview && setSelected(new Set(preview.files.map((f) => f.index)))}
-              >
-                Selecionar tudo
-              </button>
+              >{t.selectAll}</button>
               <button
                 className="rounded-md border border-line bg-panel-3 px-2.5 py-1 text-[11.5px] font-medium text-[#dfe4ea] transition-colors hover:border-accent/45 hover:bg-panel-2 hover:text-white"
                 onClick={() => setSelected(new Set())}
-              >
-                Nenhum
-              </button>
+              >{t.selectNone}</button>
               <div className="relative ml-auto w-[180px]">
                 <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--text-faint)]" />
                 <input
                   type="text"
                   value={filter}
                   onChange={(e) => setFilter(e.target.value)}
-                  placeholder="Filtrar arquivos..."
+                  placeholder={t.filterFiles}
                   className="input h-7 w-full pl-7 pr-2 text-[11.5px]"
                 />
               </div>
             </div>
             <div className="flex items-center border-b border-line bg-panel-2/80 pl-3 pr-8 py-2 text-[11.5px] font-semibold text-[#dfe4ea]">
-              <span className="min-w-0 flex-1">Nome</span>
-              <span className="w-[80px] shrink-0 text-right">Tamanho</span>
+              <span className="min-w-0 flex-1">{t.nameCol}</span>
+              <span className="w-[80px] shrink-0 text-right">{t.sizeCol}</span>
             </div>
             <div className="min-h-0 flex-1 overflow-auto py-1.5">{displayRoots.map((n) => renderNode(n, 0))}</div>
             {error && (
@@ -605,22 +597,16 @@ export function AddTorrentModal() {
 
         <div className="flex items-center justify-end gap-2 border-t border-line px-5 py-3">
           <button className="btn-ghost" onClick={() => setStep('input')} disabled={busy}>
-            <ArrowLeft size={13} />
-            Voltar
-          </button>
-          <button className="btn-ghost" onClick={close} disabled={busy}>
-            Cancelar
-          </button>
+            <ArrowLeft size={13} />{t.back}</button>
+          <button className="btn-ghost" onClick={close} disabled={busy}>{t.cancel}</button>
           <button
             className="btn-primary"
             onClick={() => void handleAdd()}
             disabled={busy || selected.size === 0}
-            data-tip={selected.size === 0 ? 'Selecione ao menos um arquivo' : undefined}
+            data-tip={selected.size === 0 ? t.atLeastOneFile : undefined}
           >
             {busy && <Loader2 size={13} className="animate-spin" />}
-            <Link2 size={13} />
-            Adicionar
-          </button>
+            <Link2 size={13} />{t.add}</button>
         </div>
       </div>
     </div>

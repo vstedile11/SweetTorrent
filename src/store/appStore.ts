@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { engineApi, isDesktop } from '../lib/engine';
+import { defaultLocale, getMessages, setCurrentLocale, t, type Locale } from '../i18n';
 import type {
   EngineStatus,
   FilterId,
@@ -35,8 +36,9 @@ export interface UiSettings {
   zebraRows: boolean;
   clouds: boolean;
   cloudOpacity: number; // multiplicador 0..2 aplicado sobre as opacidades base
-  leds: boolean; // matriz de LEDs na pílula de velocidade
+  leds: boolean; // matriz de LEDs na pilula de velocidade
   ledBrightness: number; // multiplicador 0..2 do brilho dos LEDs
+  language: Locale; // idioma da interface ('en' | 'pt-BR')
 }
 
 export const defaultUi: UiSettings = {
@@ -46,13 +48,23 @@ export const defaultUi: UiSettings = {
   cloudOpacity: 1,
   leds: true,
   ledBrightness: 1,
+  language: defaultLocale,
 };
 const UI_KEY = 'st.ui';
+
+function normalizeLocale(value: unknown): Locale {
+  return value === 'pt-BR' ? 'pt-BR' : 'en';
+}
 
 function loadUi(): UiSettings {
   try {
     const raw = JSON.parse(localStorage.getItem(UI_KEY) ?? 'null');
-    if (raw && typeof raw === 'object') return { ...defaultUi, ...raw };
+    if (raw && typeof raw === 'object') {
+      const merged = { ...defaultUi, ...raw } as UiSettings;
+      // Default is English. Only keep pt-BR when explicitly saved as pt-BR.
+      merged.language = normalizeLocale((raw as { language?: unknown }).language);
+      return merged;
+    }
   } catch {
     /* ignore */
   }
@@ -198,11 +210,17 @@ export interface AppState extends SnapshotState {
   getSelectedTorrent: () => Torrent | undefined;
 }
 
+const initialUi = loadUi();
+setCurrentLocale(initialUi.language);
+if (typeof document !== 'undefined') {
+  document.documentElement.lang = initialUi.language === 'pt-BR' ? 'pt-BR' : 'en';
+}
+
 const initialEngine: EngineStatus = isDesktop()
   ? { state: 'starting', message: null, version: '' }
   : {
       state: 'unavailable',
-      message: 'O motor de torrents só funciona no aplicativo desktop.',
+      message: getMessages(initialUi.language).desktopOnly,
       version: '',
     };
 
@@ -212,7 +230,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   stats: emptyStats(),
   settings: defaultSettings,
   pendingRestart: [],
-  ui: loadUi(),
+  ui: initialUi,
   selectedId: null,
   speedHistory: {},
   globalHistory: [],
@@ -322,12 +340,12 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   addMagnet: async (magnet) => {
     if (!isDesktop()) {
-      return { ok: false, error: 'Disponível apenas no aplicativo desktop.' };
+      return { ok: false, error: t().desktopOnly };
     }
     const trimmed = magnet.trim();
-    if (!trimmed) return { ok: false, error: 'Cole um link magnet.' };
+    if (!trimmed) return { ok: false, error: t().pasteMagnet };
     if (!trimmed.toLowerCase().startsWith('magnet:?')) {
-      return { ok: false, error: 'Link magnet inválido. Ele deve começar com "magnet:?".' };
+      return { ok: false, error: t().invalidMagnet };
     }
 
     set({ busy: true });
@@ -343,7 +361,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   addTorrentFile: async (path) => {
     if (!isDesktop()) {
-      return { ok: false, error: 'Disponível apenas no aplicativo desktop.' };
+      return { ok: false, error: t().desktopOnly };
     }
     set({ busy: true });
     try {
@@ -358,7 +376,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   previewTorrent: async (kind, source) => {
     if (!isDesktop()) {
-      return { ok: false, error: 'Disponível apenas no aplicativo desktop.' };
+      return { ok: false, error: t().desktopOnly };
     }
     try {
       const preview = await engineApi.previewTorrent(kind, source);
@@ -370,7 +388,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   addTorrentSelected: async (kind, source, folder, onlyFiles, start) => {
     if (!isDesktop()) {
-      return { ok: false, error: 'Disponível apenas no aplicativo desktop.' };
+      return { ok: false, error: t().desktopOnly };
     }
     set({ busy: true });
     try {
@@ -385,7 +403,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   chooseTorrentFile: async () => {
     if (!isDesktop()) {
-      set({ error: 'Abrir arquivos .torrent só funciona no aplicativo desktop.' });
+      set({ error: t().torrentDesktopOnly });
       return null;
     }
     try {
@@ -399,7 +417,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   pickTorrentFile: async () => {
     if (!isDesktop()) {
-      set({ error: 'Abrir arquivos .torrent só funciona no aplicativo desktop.' });
+      set({ error: t().torrentDesktopOnly });
       return;
     }
     try {
@@ -477,12 +495,17 @@ export const useAppStore = create<AppState>((set, get) => ({
   closeRemoveDialog: () => set({ removeDialog: null }),
 
   saveUi: (ui) => {
+    const next = { ...defaultUi, ...ui, language: normalizeLocale(ui.language) };
     try {
-      localStorage.setItem(UI_KEY, JSON.stringify(ui));
+      localStorage.setItem(UI_KEY, JSON.stringify(next));
     } catch {
       /* ignore */
     }
-    set({ ui });
+    setCurrentLocale(next.language);
+    if (typeof document !== 'undefined') {
+      document.documentElement.lang = next.language === 'pt-BR' ? 'pt-BR' : 'en';
+    }
+    set({ ui: next });
   },
 
   revealTorrent: async (id) => {
@@ -513,7 +536,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   saveSettings: async (settings, restart = false) => {
     if (!isDesktop()) {
-      set({ error: 'Configurações podem ser salvas apenas no aplicativo desktop.' });
+      set({ error: t().settingsDesktopOnly });
       return false;
     }
     set({ busy: true });

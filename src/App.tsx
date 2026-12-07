@@ -13,6 +13,7 @@ import type { PluginUiContribution } from './lib/plugins';
 import { GlobalTooltip } from './components/GlobalTooltip';
 import { useAppStore, type ViewId } from './store/appStore';
 import { engineApi, isDesktop, type AppUpdateInfo } from './lib/engine';
+import { useT } from './i18n/useT';
 
 const SIDEBAR_KEY = 'st.sidebarWidth';
 const DETAILS_KEY = 'st.detailsHeight';
@@ -55,6 +56,7 @@ function Splitter({
   onDragStart?: () => void;
   onDragEnd?: () => void;
 }) {
+  const t = useT();
   const origin = useRef<{ x: number; y: number } | null>(null);
   const moved = useRef(0);
   const acc = useRef({ dx: 0, dy: 0 });
@@ -129,7 +131,7 @@ function Splitter({
       ref={elRef}
       role="separator"
       aria-orientation={vertical ? 'vertical' : 'horizontal'}
-      data-tip="Arraste para redimensionar · clique recolhe/expande · duplo-clique restaura"
+      data-tip={t.dragToReorder}
       data-tip-follow={vertical ? 'side' : 'above'}
       className={
         'group relative z-10 flex shrink-0 items-center justify-center ' +
@@ -172,6 +174,7 @@ function Splitter({
 }
 
 export default function App() {
+  const t = useT();
   const error = useAppStore((s) => s.error);
   const dismissError = useAppStore((s) => s.dismissError);
   const setError = useAppStore((s) => s.setError);
@@ -240,7 +243,7 @@ export default function App() {
         setAppUpdate(info);
       })
       .catch((err) => {
-        console.warn('Falha ao verificar atualização do app:', err);
+        console.warn('Failed to check app update:', err);
       });
     return () => {
       cancelled = true;
@@ -440,7 +443,7 @@ export default function App() {
         onOpenAppUpdate={() => {
           void engineApi.installAppUpdate().catch((e) => {
             console.error('Falha ao instalar atualização:', e);
-            setError(typeof e === 'string' ? e : (e instanceof Error ? e.message : 'Falha ao instalar atualização.'));
+            setError(typeof e === 'string' ? e : (e instanceof Error ? e.message : t.updateInstallFailed));
           });
         }}
       />
@@ -485,7 +488,7 @@ export default function App() {
         <div className="fixed bottom-4 right-4 z-[60] flex max-w-md items-start gap-2.5 rounded-field border border-coral/30 bg-[#241417] px-3.5 py-3 shadow-modal">
           <AlertTriangle size={15} className="mt-0.5 shrink-0 text-coral" />
           <p className="flex-1 text-[12px] leading-relaxed text-[#f0c9c9]">{error}</p>
-          <button className="btn-icon !h-6 !w-6 shrink-0" onClick={dismissError} aria-label="Fechar aviso">
+          <button className="btn-icon !h-6 !w-6 shrink-0" onClick={dismissError} aria-label={t.closeNotice}>
             <X size={13} />
           </button>
         </div>

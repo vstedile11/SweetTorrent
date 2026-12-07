@@ -1,3 +1,5 @@
+import { getCurrentLocale, getMessages, localeTag, type Locale, type Messages } from '../i18n';
+
 export function formatBytes(bytes: number, decimals = 1): string {
   if (bytes <= 0 || !Number.isFinite(bytes)) return '0 B';
   const k = 1024;
@@ -13,9 +15,9 @@ export function formatSpeed(bytesPerSec: number): string {
   return `${formatBytes(bytesPerSec)}/s`;
 }
 
-export function formatEta(seconds: number | null): string {
+export function formatEta(seconds: number | null, locale: Locale = getCurrentLocale()): string {
   if (seconds === null || !Number.isFinite(seconds) || seconds < 0) return '—';
-  if (seconds === 0) return 'agora';
+  if (seconds === 0) return getMessages(locale).now;
   const s = Math.floor(seconds % 60);
   const m = Math.floor((seconds / 60) % 60);
   const h = Math.floor(seconds / 3600);
@@ -41,11 +43,11 @@ export function formatPercent(value: number, decimals = 1): string {
   return `${pct.toFixed(decimals)}%`;
 }
 
-export function formatDate(ts: number | null | undefined): string {
+export function formatDate(ts: number | null | undefined, locale: Locale = getCurrentLocale()): string {
   if (!ts) return '—';
   const d = new Date(ts);
   if (Number.isNaN(d.getTime())) return '—';
-  return d.toLocaleString('pt-BR', {
+  return d.toLocaleString(localeTag(locale), {
     day: '2-digit',
     month: '2-digit',
     year: 'numeric',
@@ -54,15 +56,18 @@ export function formatDate(ts: number | null | undefined): string {
   });
 }
 
-export function statusTone(status: string): { label: string; tone: 'mint' | 'accent' | 'amber' | 'danger' | 'muted' } {
+export function statusTone(
+  status: string,
+  msgs: Messages = getMessages(getCurrentLocale()),
+): { label: string; tone: 'mint' | 'accent' | 'amber' | 'danger' | 'muted' } {
   switch (status) {
-    case 'downloading': return { label: 'Baixando', tone: 'mint' };
-    case 'seeding': return { label: 'Semeando', tone: 'accent' };
-    case 'paused': return { label: 'Pausado', tone: 'muted' };
-    case 'checking': return { label: 'Verificando', tone: 'amber' };
-    case 'queued': return { label: 'Na fila', tone: 'muted' };
-    case 'error': return { label: 'Erro', tone: 'danger' };
-    case 'metadata': return { label: 'Metadados', tone: 'amber' };
+    case 'downloading': return { label: msgs.statusDownloading, tone: 'mint' };
+    case 'seeding': return { label: msgs.statusSeeding, tone: 'accent' };
+    case 'paused': return { label: msgs.statusPaused, tone: 'muted' };
+    case 'checking': return { label: msgs.statusChecking, tone: 'amber' };
+    case 'queued': return { label: msgs.statusQueued, tone: 'muted' };
+    case 'error': return { label: msgs.statusError, tone: 'danger' };
+    case 'metadata': return { label: msgs.statusMetadata, tone: 'amber' };
     default: return { label: status, tone: 'muted' };
   }
 }
