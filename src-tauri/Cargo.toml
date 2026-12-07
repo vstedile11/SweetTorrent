@@ -1,0 +1,43 @@
+[package]
+name = "sweettorrent"
+version = "0.1.0"
+description = "SweetTorrent desktop client"
+authors = ["you"]
+edition = "2021"
+
+[lib]
+name = "sweettorrent_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[patch.crates-io]
+librqbit = { path = "vendor/librqbit" }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-ico"] }
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-updater = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Fork local do librqbit (vendor/librqbit, 9.1.0) com um patch pequeno em
+# src/api.rs: `Session::api_piece_map` — mapa de peças + disponibilidade por
+# peça. O upstream não expõe o bitfield dos peers, então sem isso a barra de
+# disponibilidade não teria dado real. Ao subir a versão do librqbit, reaplique
+# o patch (veja vendor/librqbit/README.sweettorrent.md).
+librqbit = "9"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+anyhow = "1"
+base64 = "0.22"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+ipconfig = "0.3.4"
+# Locks sem envenenamento: um panic em qualquer thread não pode derrubar o
+# IP Guardian (o componente de segurança não pode "morrer" por causa disso).
+parking_lot = "0.12"
+# Loja de plugins: baixa o index e os arquivos do GitHub.
+# native-tls no Windows usa Schannel (sem compilar OpenSSL/aws-lc).
+reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
+semver = "1"

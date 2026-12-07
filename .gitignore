@@ -1,0 +1,19 @@
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+src-tauri/target/
+
+# Tauri / env
+.env
+.env.*
+
+# Keys (never commit)
+*.key
+*.key.pub
+$HOME/
+
+# OS
+.DS_Store
+Thumbs.db

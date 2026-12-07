@@ -1,0 +1,465 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg: #0b0d11;
+  --panel: #161a21;
+  --panel-2: #1c212a;
+  --panel-3: #232935;
+  --line: #272e39;
+  --line-soft: #202733;
+  --text: #e7eaee;
+  --text-muted: #8b939e;
+  --text-faint: #5b636e;
+  --accent: #a78bfa;
+  --accent-strong: #8b5cf6;
+  --green: #3ecf6a;
+  --red: #f06d6d;
+  --amber: #eab84f;
+  color-scheme: dark;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  font-family: 'Inter', 'DM Sans', ui-sans-serif, system-ui, sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+}
+
+button:focus-visible,
+input:focus-visible,
+textarea:focus-visible,
+[role='button']:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* inputs que vivem dentro de controles arredondados (pílula de busca) não
+   recebem o anel — o container já sinaliza o foco */
+.no-focus-ring:focus-visible {
+  outline: none;
+}
+
+/* tooltip global estilo do app (ver GlobalTooltip.tsx) */
+.app-tooltip {
+  position: fixed;
+  z-index: 999;
+  pointer-events: none;
+  max-width: 360px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: #1b1f27;
+  color: var(--text);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 7px;
+  padding: 4px 8px;
+  font-size: 11px;
+  line-height: 1.35;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+  opacity: 0;
+  transition: opacity 0.12s ease;
+}
+.app-tooltip[data-visible='1'] {
+  opacity: 1;
+}
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #2c313a;
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #3a414c;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+::selection {
+  background: rgba(167, 139, 250, 0.28);
+  color: white;
+}
+
+@layer components {
+  .panel {
+    @apply bg-panel border border-white/[0.06] rounded-card shadow-lift;
+  }
+  .btn-primary {
+    @apply inline-flex items-center gap-2 px-3.5 py-2 rounded-field bg-accent-strong text-white text-[13px] font-semibold transition-all duration-150;
+  }
+  .btn-primary:hover {
+    filter: brightness(1.12);
+    box-shadow: 0 4px 18px rgba(139, 92, 246, 0.35);
+  }
+  .btn-primary:active {
+    transform: translateY(1px);
+  }
+  .btn-ghost {
+    @apply inline-flex items-center gap-2 px-3 py-2 rounded-field text-[13px] text-[#c3cad3] transition-colors duration-150;
+  }
+  .btn-ghost:hover {
+    @apply bg-panel-3 text-white;
+  }
+  .btn-icon {
+    @apply inline-flex items-center justify-center w-8 h-8 rounded-[10px] text-[#98a1ac] transition-colors duration-150;
+  }
+  .btn-icon:hover {
+    @apply bg-panel-3 text-white;
+  }
+  .btn-icon:disabled {
+    @apply opacity-35 cursor-default pointer-events-none;
+  }
+  .input {
+    @apply rounded-field border border-white/[0.07] bg-panel-2 px-3 text-[13px] text-[var(--text)] placeholder:text-[var(--text-faint)] outline-none transition-colors;
+  }
+  .input:focus {
+    border-color: rgba(167, 139, 250, 0.55);
+  }
+  .chip {
+    @apply inline-flex items-center gap-1 rounded-full border border-white/[0.07] bg-panel-2 px-2 py-[1px] text-[10px] text-[var(--text-muted)];
+  }
+  .kbd-hint {
+    @apply text-[10px] font-medium tracking-wide text-[#6b7683] px-1.5 py-0.5 rounded border border-line bg-panel-2;
+  }
+  .th {
+    @apply text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--text-faint)] select-none;
+  }
+}
+
+@keyframes fadeSlideIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+.fade-slide-in {
+  animation: fadeSlideIn 160ms ease-out;
+}
+
+@keyframes pulse-soft {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+.pulse-soft {
+  animation: pulse-soft 1.8s ease-in-out infinite;
+}
+
+/* coxim de sombra preta suave logo atrás dos números, sem véu sobre os LEDs */
+.speed-reading {
+  text-shadow:
+    0 0 15px rgba(0, 0, 0, 1),
+    0 0 15px rgba(0, 0, 0, 0.95),
+    0 0 15px rgba(0, 0, 0, 0.8),
+    0 0 18px rgba(0, 0, 0, 0.55);
+}
+
+/* brilho que varre a barra de progresso enquanto o download está ativo */
+.bar-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+.bar-shimmer::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 25%,
+    rgba(255, 255, 255, 0.38) 50%,
+    transparent 75%
+  );
+  transform: translateX(-110%);
+  animation: bar-shimmer 1.9s cubic-bezier(0.45, 0, 0.55, 1) infinite;
+}
+@keyframes bar-shimmer {
+  to {
+    transform: translateX(110%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bar-shimmer::after {
+    animation: none;
+    opacity: 0;
+  }
+}
+
+/* nuvens translúcidas à deriva — banda abaixo do último torrent (imagem: public/clouds/cloud.png)
+   opacidade: .cloud-img (base) e .cloud-a/b/c (individual). tamanho: width. velocidade: animation-duration. */
+.clouds-band {
+  position: relative;
+  flex: 1 0 96px;
+  min-height: 96px;
+  overflow: hidden;
+  pointer-events: none;
+}
+.cloud-img {
+  position: absolute;
+  left: -320px;
+  width: 260px;
+  height: auto;
+  opacity: 0.05;
+  user-select: none;
+  pointer-events: none;
+  /* drift em transform + will-change: as nuvens vivem numa camada do
+     compositor — o movimento não rasteriza na main thread a cada quadro
+     (era isso que mantinha o CPU da webview alto atrás dos cards). */
+  will-change: transform;
+  animation: cloud-drift linear infinite;
+  /* pausa quando a lista sai de cena (aba escondida, janela minimizada) */
+  animation-play-state: running;
+}
+.cloud-a {
+  top: 0%;
+  width: 340px;
+  opacity: 0.01;
+  animation-duration: 80s;
+}
+.cloud-b {
+  top: 6%;
+  width: 260px;
+  opacity: 0.016;
+  animation-duration: 112s;
+  animation-delay: -46s;
+}
+.cloud-c {
+  top: 13%;
+  width: 400px;
+  opacity: 0.009;
+  animation-duration: 145s;
+  animation-delay: -95s;
+}
+@keyframes cloud-drift {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(calc(100vw + 760px), 0, 0);
+  }
+}
+/* Enquanto o documento estiver oculto (minimizado ou atrás de outra janela)
+   o compositor não precisa bombear as nuvens — o app volta a desenhar quando
+   reaparecer. */
+html[data-window-hidden='true'] .cloud-img {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cloud-img {
+    animation: none;
+    left: 8%;
+  }
+}
+
+
+/* ====== Troca de página: crossfade — as duas camadas animam juntas ====== */
+@keyframes page-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes page-fade-out {
+  from {
+    opacity: 1;
+  }
+  to {
+    opacity: 0;
+  }
+}
+.page-in {
+  animation: page-fade-in 80ms linear;
+  will-change: opacity;
+}
+.page-out {
+  animation: page-fade-out 80ms linear both;
+  will-change: opacity;
+  pointer-events: none;
+}
+/* durante o fade, blur de fundo não pode re-rasterizar a cada quadro */
+.page-in .plugin-card,
+.page-out .plugin-card {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .page-in,
+  .page-out {
+    animation-duration: 0.01ms;
+  }
+}
+
+/* popover de plugin ancorado no botão: desliza na diagonal para baixo, a
+   partir do canto superior direito (onde fica o botão que o abriu) */
+@keyframes popover-in {
+  from {
+    opacity: 0;
+    transform: translate(-14px, -12px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(0, 0);
+  }
+}
+.plugin-popover {
+  animation: popover-in 170ms cubic-bezier(0.22, 0.8, 0.32, 1) backwards;
+  transform-origin: top right;
+}
+@media (prefers-reduced-motion: reduce) {
+  .plugin-popover {
+    animation: none;
+  }
+}
+
+/* ícones de filtro selecionados: halo suave via drop-shadow (camada própria, barata) */
+.icon-glow-white {
+  filter: drop-shadow(0 0 5px rgba(255, 255, 255, 0.45));
+}
+.icon-glow-amber {
+  filter: drop-shadow(0 0 5px rgba(233, 185, 92, 0.5));
+}
+
+/* botão de slot de plugin: o estado vem do plugin (via ui.set) —
+   'active' acende azul, 'alert' acende âmbar, sem estado fica apagado */
+.ui-slot-on {
+  color: #7db4ff;
+  background: rgba(59, 130, 246, 0.12);
+  box-shadow:
+    0 0 12px -2px rgba(96, 165, 250, 0.6),
+    inset 0 0 8px -3px rgba(96, 165, 250, 0.55);
+}
+.ui-slot-on:hover {
+  color: #a8d0ff;
+}
+.ui-slot-alert {
+  color: #fbbf7d;
+  background: rgba(251, 146, 60, 0.12);
+  box-shadow:
+    0 0 12px -2px rgba(251, 146, 60, 0.55),
+    inset 0 0 8px -3px rgba(251, 146, 60, 0.5);
+}
+
+/* ====== Cards de plugins: hover com borda gradiente, glow e lift ====== */
+.plugin-card {
+  position: relative;
+  transition:
+    transform 0.18s ease,
+    background-color 0.18s ease,
+    box-shadow 0.18s ease;
+}
+.plugin-card::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  background: linear-gradient(135deg, rgba(167, 139, 250, 0.7), rgba(139, 92, 246, 0.12) 45%, rgba(196, 181, 253, 0.55));
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  opacity: 0;
+  /* fora da árvore de pintura quando inativa: máscara+composite só existem no hover */
+  visibility: hidden;
+  transition:
+    opacity 0.18s ease,
+    visibility 0s linear 0.18s;
+  pointer-events: none;
+}
+.plugin-card:hover {
+  transform: translateY(-2px);
+  background-color: rgba(28, 33, 42, 0.72);
+  box-shadow: 0 4px 14px -10px rgba(139, 92, 246, 0.18);
+}
+.plugin-card:hover::before {
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 0s;
+}
+@media (prefers-reduced-motion: reduce) {
+  .plugin-card:hover {
+    transform: none;
+  }
+}
+
+/* desfoque só existe quando há nuvens passando atrás dos cards — backdrop-filter
+   obriga a webview a re-compor o fundo a cada quadro animado; sem nuvens, nada
+   de pagar esse custo por pixels estáticos */
+.plugin-shelf-clouds .plugin-card {
+  backdrop-filter: blur(10px) saturate(1.1);
+  -webkit-backdrop-filter: blur(10px) saturate(1.1);
+}
+/* card ligado: moldura vive em roxo suave, com glow estático */
+.plugin-card-live {
+  border-color: rgba(139, 92, 246, 0.38);
+  box-shadow:
+    0 0 16px -6px rgba(139, 92, 246, 0.45),
+    inset 0 0 18px -12px rgba(167, 139, 250, 0.5);
+}
+
+/* luz que segue o ponteiro dentro do card */
+.plugin-spot {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  background: radial-gradient(170px circle at var(--mx, 50%) var(--my, 50%), rgba(167, 139, 250, 0.1), transparent 65%);
+  opacity: 0;
+  transition: opacity 0.25s ease;
+}
+.plugin-card:hover .plugin-spot {
+  opacity: 1;
+}
