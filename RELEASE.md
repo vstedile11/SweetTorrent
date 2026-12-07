@@ -14,11 +14,10 @@ Este projeto usa **Tauri Updater v2** com endpoint:
    - `src-tauri/Cargo.toml` → `version = "X.Y.Z"`
    - `src-tauri/tauri.conf.json` → `"version": "X.Y.Z"`
 
-2. Defina a variável de ambiente com a chave privada:
+2. Defina as variáveis de ambiente com a chave privada (a chave atual é protegida por senha):
    ```powershell
    $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content "C:\Users\vicente\.tauri\sweettorrent.key" -Raw
-   # Se a chave tiver senha (não é o caso aqui), defina também:
-   # $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = "sua_senha"
+   $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = "<senha-da-chave>"
    ```
 
 3. Gere o build:
@@ -27,12 +26,15 @@ Este projeto usa **Tauri Updater v2** com endpoint:
    ```
 
 4. Colete os artefatos em `src-tauri/target/release/bundle/` (ex.: NSIS em `nsis/`, MSI em `msi/`).
-   O Tauri com `createUpdaterArtifacts: true` gera os arquivos necessários para o updater (incluindo artefatos assinados). **Confira o conteúdo gerado**: geralmente há arquivos `.nsis.zip`/instaladores e o `latest.json` em alguma pasta de saída do updater — verifique no diretório do bundle o que foi produzido e o que o `latest.json` referencia.
+   O Tauri com `createUpdaterArtifacts: true` gera os arquivos necessários para o updater (incluindo artefatos assinados). **Confira o conteúdo gerado**: geralmente há arquivos `.nsis.zip`/`.nsis.zip.sig` (ou equivalentes por plataforma) e o `latest.json` — verifique no diretório do bundle o que foi produzido e o que o `latest.json` referencia.
 
 ## Publicar no GitHub (manual)
-1. Crie uma **Release** no repositório `vstedile11/SweetTorrent` com tag `vX.Y.Z` (ex.: `v0.1.1`) e marque como **Latest**.
-2. Anexe **todos os arquivos** que o `latest.json` aponta (e o próprio `latest.json`, se ele for gerado separadamente). O endpoint do app é `.../releases/latest/download/latest.json`, então o arquivo `latest.json` precisa estar disponível nesse caminho da release latest.
+1. Crie uma **Release** no repositório `vstedile11/SweetTorrent` com tag `vX.Y.Z` (ex.: `v1.0.0`) e marque como **Latest**.
+2. Anexe **todos os arquivos** que o `latest.json` aponta (instaladores/zip assinados + `.sig`) e o próprio `latest.json`. O endpoint do app é `.../releases/latest/download/latest.json`, então o arquivo `latest.json` precisa estar disponível nesse caminho da release latest.
 3. Publique a release.
+
+## Base atual
+- Primeira release publicada: `v1.0.0`.
 
 ## Observações
 - Se você **não quiser publicar código-fonte** no GitHub, ainda pode usar um repositório (público ou com releases acessíveis conforme sua conta) apenas para hospedar Releases/assets. Para atualização funcionar para usuários, a URL do `latest.json` precisa ser acessível publicamente.
