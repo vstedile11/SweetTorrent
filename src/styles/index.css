@@ -139,6 +139,18 @@ textarea:focus-visible,
   .btn-ghost:hover {
     @apply bg-panel-3 text-white;
   }
+  /* perigo: mesmo corpo do btn-primary, tinta coral do app (o modal de
+     remover torrent já usava esta classe sem ela existir) */
+  .btn-danger {
+    @apply inline-flex items-center gap-2 px-3.5 py-2 rounded-field bg-[#c04f4f] text-white text-[13px] font-semibold transition-all duration-150;
+  }
+  .btn-danger:hover {
+    filter: brightness(1.12);
+    box-shadow: 0 4px 18px rgba(240, 109, 109, 0.35);
+  }
+  .btn-danger:active {
+    transform: translateY(1px);
+  }
   .btn-icon {
     @apply inline-flex items-center justify-center w-8 h-8 rounded-[10px] text-[#98a1ac] transition-colors duration-150;
   }

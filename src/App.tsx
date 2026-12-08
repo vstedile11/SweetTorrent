@@ -236,12 +236,14 @@ export default function App() {
   const checkUpdate = useCallback(async () => {
     if (!isDesktop()) return;
     try {
+      // sem atualização o retorno é null: a pílula de versão já mostra
+      // "na versão mais recente" — nada de erro vermelho para um sucesso
       setAppUpdate(await engineApi.checkAppUpdate());
     } catch (err) {
       console.warn('Failed to check app update:', err);
-      setError(`Update check: ${String(err)}`);
+      setError(`${t.updateCheckFailed} ${String(err)}`);
     }
-  }, [setError]);
+  }, [setError, t]);
   useEffect(() => {
     void checkUpdate();
   }, [checkUpdate]);

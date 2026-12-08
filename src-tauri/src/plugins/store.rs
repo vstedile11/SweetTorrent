@@ -450,9 +450,11 @@ async fn download_files(staging: &Path, entry: &Entry) -> Result<(), String> {
             entry.dir,
             relative.to_string_lossy().replace('\\', "/")
         );
+        // a URL vai na mensagem: quando o arquivo não existe no repositório,
+        // o 404 precisa dizer qual caminho o catálogo pediu
         let bytes = get_bytes(&url)
             .await
-            .map_err(|err| format!("baixando \"{file}\": {err}"))?;
+            .map_err(|err| format!("baixando \"{file}\" de {url}: {err}"))?;
 
         if bytes.len() > MAX_FILE_BYTES {
             return Err(format!("\"{file}\" é grande demais para um plugin"));

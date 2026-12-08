@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
+import { useAppStore } from '../store/appStore';
 import { pluginsApi, type PluginAction, type PluginInfo, type PluginUiContribution } from '../lib/plugins';
 import {
   buildPluginDocument,
+  deliver,
   pluginIdForSource,
   registerFrame,
   setPluginActionHandler,
@@ -93,6 +95,14 @@ export function PluginHost({
   uiRef.current = onUi;
   const panelRef = useRef(onPanel);
   panelRef.current = onPanel;
+
+  // idioma do app vai até os plugins: reenviado quando o usuário troca e
+  // quando um iframe novo nasce (deliver enfileira se a janela ainda não é
+  // registrada; é idempotente — só atualiza sweet.locale)
+  const locale = useAppStore((s) => s.ui.language);
+  useEffect(() => {
+    docs.forEach((doc) => deliver(doc.id, [{ __sweet: 'locale', value: locale }]));
+  }, [locale, docs]);
 
   // lista de plugins ligados; recarrega quando algo muda no host
   useEffect(() => {

@@ -108,6 +108,7 @@ export const PLUGIN_BRIDGE = String.raw`
   var pending = new Map();
   var seq = 0;
   var actionListeners = [];
+  var localeListeners = [];
 
   function post(message) { parent.postMessage(message, '*'); }
 
@@ -144,6 +145,18 @@ export const PLUGIN_BRIDGE = String.raw`
           console.error(error);
         }
       });
+      return;
+    }
+    if (data.__sweet === 'locale') {
+      // idioma do app ('en' | 'pt-BR'); o host reenvia quando o usuário troca
+      window.sweet.locale = typeof data.value === 'string' ? data.value : 'en';
+      localeListeners.forEach(function (listener) {
+        try {
+          listener(window.sweet.locale);
+        } catch (error) {
+          console.error(error);
+        }
+      });
     }
   });
 
@@ -161,6 +174,9 @@ export const PLUGIN_BRIDGE = String.raw`
   window.sweet = {
     version: 1,
     call: call,
+    // idioma atual do app; 'en' até o host enviar o primeiro 'locale'
+    locale: 'en',
+    onLocale: function (listener) { localeListeners.push(listener); },
     app: {
       info: function () { return call('app.info'); },
     },

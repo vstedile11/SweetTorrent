@@ -100,6 +100,18 @@ Cada `Torrent` traz `infoHash`, `name`, `size`, `progress`, `status`
 caro em torrents grandes. Para os detalhes de um torrent específico, use
 `torrents.get(hash)`, que devolve esses três campos junto.
 
+### Idioma
+
+```js
+sweet.locale;                                  // 'en' | 'pt-BR' — idioma da interface do app
+sweet.onLocale(function (lang) { render(); }); // dispara quando o usuário troca, sem recarregar
+```
+
+Todo texto do plugin — painel, rótulos de `menu.set`/`ui.set` — deve seguir
+`sweet.locale` (tabela de strings por idioma; o padrão completo está no README
+do repositório da loja). O app reenvia o idioma quando um plugin é ligado ou
+recarregado, então `sweet.locale` nunca fica para trás.
+
 ### Armazenamento
 
 ```js

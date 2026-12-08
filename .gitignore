@@ -18,3 +18,6 @@ $HOME/
 # OS
 .DS_Store
 Thumbs.db
+
+# plugins instalados da loja (fonte: SweetTorrent-plugins)
+/plugins/

@@ -1,6 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, FolderOpen, Loader2, Plug, RefreshCw, Trash2 } from 'lucide-react';
-import { engineApi } from '../lib/engine';
+import { AlertTriangle, FolderOpen, Loader2, Plug, RefreshCw, Trash2, X } from 'lucide-react';
 import { pluginsApi, type PluginInfo, type StorePlugin } from '../lib/plugins';
 import { useAppStore } from '../store/appStore';
 import { useT } from '../i18n/useT';
@@ -30,7 +29,16 @@ export const PluginsPage = memo(function PluginsPage() {
   const [storeReady, setStoreReady] = useState(false);
   const [storeError, setStoreError] = useState<string | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
+  // plugin aguardando confirmação de exclusão (modal estilo remover-torrent)
+  const [removeTarget, setRemoveTarget] = useState<CardModel | null>(null);
   const ui = useAppStore((s) => s.ui);
+
+  // erro da loja/instalação é aviso passageiro: não fica plantado no topo
+  useEffect(() => {
+    if (!error) return;
+    const timer = window.setTimeout(() => setError(null), 10000);
+    return () => window.clearTimeout(timer);
+  }, [error]);
 
   const load = useCallback(async () => {
     try {
@@ -103,27 +111,25 @@ export const PluginsPage = memo(function PluginsPage() {
     [run],
   );
 
-  const remove = useCallback(
-    async (card: CardModel) => {
-      const confirmed = await engineApi
-        .ask(t.deletePluginConfirm(card.name), t.deletePlugin)
-        .catch(() => false);
-      if (!confirmed) return;
-      setBusy('remove:' + card.id);
-      try {
-        await pluginsApi.remove(card.id);
-        await load();
-        await loadStore();
-        window.dispatchEvent(new Event('plugins:changed'));
-        setError(null);
-      } catch (err) {
-        setError(String(err));
-      } finally {
-        setBusy(null);
-      }
-    },
-    [load, loadStore],
-  );
+  const askRemove = useCallback((card: CardModel) => setRemoveTarget(card), []);
+
+  const confirmRemove = useCallback(async () => {
+    const card = removeTarget;
+    if (!card) return;
+    setRemoveTarget(null);
+    setBusy('remove:' + card.id);
+    try {
+      await pluginsApi.remove(card.id);
+      await load();
+      await loadStore();
+      window.dispatchEvent(new Event('plugins:changed'));
+      setError(null);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setBusy(null);
+    }
+  }, [removeTarget, load, loadStore]);
 
   // um card por id: o instalado manda nos dados locais; o catálogo completa
   // versão publicada e atualização disponível
@@ -312,7 +318,7 @@ export const PluginsPage = memo(function PluginsPage() {
                     busy={busy}
                     onToggle={toggle}
                     onInstall={install}
-                    onRemove={remove}
+                    onRemove={askRemove}
                     t={t}
                   />
                 ))
@@ -321,6 +327,12 @@ export const PluginsPage = memo(function PluginsPage() {
           )}
         </div>
       </div>
+
+      <RemovePluginDialog
+        card={removeTarget}
+        onClose={() => setRemoveTarget(null)}
+        onConfirm={() => void confirmRemove()}
+      />
     </div>
   );
 });
@@ -343,6 +355,61 @@ interface CardModel {
   updateAvailable: boolean;
   enabled: boolean;
   error: string | null;
+}
+
+/**
+ * Confirmação de exclusão de plugin — mesmo estilo do modal de remover torrent
+ * (diálogo nativo não combina com o app e não traduz com ele).
+ */
+function RemovePluginDialog({
+  card,
+  onClose,
+  onConfirm,
+}: {
+  card: CardModel | null;
+  onClose: () => void;
+  onConfirm: () => void;
+}) {
+  const t = useT();
+
+  useEffect(() => {
+    if (!card) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [card, onClose]);
+
+  if (!card) return null;
+  return (
+    <div className='fixed inset-0 z-50 flex items-center justify-center p-6'>
+      <div className='absolute inset-0 bg-black/60 backdrop-blur-[2px]' onClick={onClose} />
+      <div className='panel fade-slide-in relative z-10 w-[480px] max-w-[92vw] p-5 shadow-modal'>
+        <div className='flex items-start justify-between gap-3'>
+          <div className='flex items-center gap-2.5'>
+            <div className='flex h-8 w-8 items-center justify-center rounded-[10px] bg-coral/15 text-coral'>
+              <Trash2 size={15} />
+            </div>
+            <h2 className='text-[14px] font-semibold tracking-tight text-white'>{t.deletePlugin}</h2>
+          </div>
+          <button className='btn-icon -mr-1 -mt-1 !h-7 !w-7' onClick={onClose} aria-label={t.close}>
+            <X size={15} />
+          </button>
+        </div>
+
+        <p className='mt-4 text-[13px] leading-relaxed text-[#d6dbe2]'>{t.deletePluginConfirm(card.name)}</p>
+        <p className='mt-2 text-[12px] leading-relaxed text-[var(--text-muted)]'>{t.deletePluginNote}</p>
+
+        <div className='mt-5 flex items-center justify-end gap-2'>
+          <button className='btn-ghost' onClick={onClose}>
+            {t.cancel}
+          </button>
+          <button className='btn-danger' onClick={onConfirm}>
+            {t.deletePlugin}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
 }
 
 /** Iniciais do avatar: até duas palavras do nome, como "MF"/"MU" da referência. */
@@ -567,7 +634,7 @@ const PluginCard = memo(function PluginCard({
               disabled={!card.installed || !idle}
               onClick={() => onRemove(card)}
               title={card.installed ? t.deletePlugin : t.pluginNotInstalled}
-              aria-label={`Excluir ${card.name}`}
+              aria-label={`${t.deletePlugin}: ${card.name}`}
               className={
                 'flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-full transition-colors ' +
                 (card.installed

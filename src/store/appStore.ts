@@ -584,6 +584,24 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 }));
 
+/* O aviso de erro é efêmero: some sozinho depois de alguns segundos. O botão
+   de fechar continua no aviso para quem quiser adiantar. Fica aqui, num único
+   listener, para valer também nas ações que gravam `error` direto no set(). */
+const ERROR_TTL_MS = 9000;
+let errorTimer: ReturnType<typeof setTimeout> | null = null;
+useAppStore.subscribe((state, previous) => {
+  if (state.error === previous.error) return;
+  if (errorTimer !== null) {
+    clearTimeout(errorTimer);
+    errorTimer = null;
+  }
+  if (!state.error) return;
+  errorTimer = setTimeout(() => {
+    errorTimer = null;
+    useAppStore.getState().dismissError();
+  }, ERROR_TTL_MS);
+});
+
 export function getFilteredTorrents(torrents: Torrent[], filter: FilterId, search: string): Torrent[] {
   const query = search.trim().toLowerCase();
   return torrents.filter((torrent) => {
