@@ -1,8 +1,9 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Plus, Link2, FilePlus2, Play, Pause, Trash2, FolderOpen, HardDrive, Loader2, AlertTriangle, Hash,
-  ShieldCheck, Download, Upload, Clock, Plug, BookOpen, BarChart3, Globe, Star, Tag, Sparkles,
+  Plus, Link2, FilePlus2, Play, Pause, Trash2, FolderOpen, FolderInput, HardDrive, Loader2, AlertTriangle, Hash,
+  ShieldCheck, Download, Upload, Clock, Plug, BookOpen, BarChart3, Globe, Star, Tag, Sparkles, Timer,
 } from 'lucide-react';
+import { ShieldPulse } from './icons/ShieldPulse';
 import { useAppStore, getFilteredTorrents } from '../store/appStore';
 import { formatBytes, formatSpeed, formatEta, formatPercent, statusTone } from '../lib/format';
 import { ContextMenu, type MenuItem } from './ContextMenu';
@@ -11,6 +12,12 @@ import type { PluginAction, PluginUiContribution } from '../lib/plugins';
 import { runPluginAction } from '../lib/pluginBridge';
 import { useT, useLocale } from '../i18n/useT';
 import type { Messages } from '../i18n';
+import {
+  useSelectionClick,
+  useSelectionDismiss,
+  useSelectionShortcuts,
+  useShiftSelectionGuard,
+} from './useTorrentSelection';
 
 /* ícones que um plugin pode pedir num botão de interface — nomes curtos, o
    resto cai em Plug. O app não renderiza SVG arbitrário de plugin. */
@@ -19,7 +26,9 @@ const UI_ICONS: Record<string, typeof Plug> = {
   chart: BarChart3,
   clock: Clock,
   globe: Globe,
-  shield: ShieldCheck,
+  // 'shield' é o glifo do IP Guardian (escudo com pulso); o check continua
+  // reservado para "verificar integridade"
+  shield: ShieldPulse,
   sparkles: Sparkles,
   star: Star,
   tag: Tag,
@@ -282,7 +291,7 @@ function Row({
   dragging: boolean;
   cols: Col[];
   template: string;
-  onSelect: () => void;
+  onSelect: (e: React.MouseEvent) => void;
   onContextMenu: (e: React.MouseEvent) => void;
   onPointerDown: (e: React.PointerEvent) => void;
   innerRef: (el: HTMLDivElement | null) => void;
@@ -290,8 +299,10 @@ function Row({
   return (
     <div
       ref={innerRef}
+      data-torrent-row={torrent.infoHash}
       onPointerDown={onPointerDown}
       onClick={onSelect}
+      onDragStart={(e) => e.preventDefault()}
       onContextMenu={onContextMenu}
       className={
         'group grid cursor-grab items-center gap-x-4 border-l-2 py-2 text-[12px] tabular-nums transition-colors ' +
@@ -327,6 +338,78 @@ function Row({
   );
 }
 
+/**
+ * Etiquetar a seleção: um campo solto porque etiqueta livre não cabe no menu
+ * e o nome é digitado do zero toda vez.
+ */
+function TagBatchPopover({
+  anchor,
+  count,
+  draft,
+  onDraft,
+  onSubmit,
+  onClose,
+}: {
+  anchor: { x: number; y: number } | null;
+  count: number;
+  draft: string;
+  onDraft: (value: string) => void;
+  onSubmit: (tag: string) => void;
+  onClose: () => void;
+}) {
+  const t = useT();
+  const ref = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const closeRef = useRef(onClose);
+  closeRef.current = onClose;
+
+  useEffect(() => {
+    inputRef.current?.focus();
+    const onDown = (e: PointerEvent) => {
+      if (!ref.current?.contains(e.target as Node)) closeRef.current();
+    };
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && closeRef.current();
+    window.addEventListener('pointerdown', onDown, true);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onDown, true);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, []);
+
+  const left = Math.max(8, Math.min(anchor?.x ?? 200, window.innerWidth - 268));
+  const top = Math.max(8, Math.min((anchor?.y ?? 120) + 26, window.innerHeight - 140));
+
+  return (
+    <div
+      ref={ref}
+      data-keeps-selection
+      style={{ left, top }}
+      className="fixed z-50 w-[260px] rounded-field border border-white/[0.08] bg-panel-2/95 p-2.5 shadow-modal backdrop-blur-md"
+    >
+      <div className="text-[11px] font-medium text-[#dfe4ea]">{t.tagSelection}</div>
+      <p className="mt-0.5 text-[10.5px] leading-snug text-[var(--text-faint)]">{t.tagSelectionHint}</p>
+      <input
+        ref={inputRef}
+        value={draft}
+        onChange={(e) => onDraft(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && draft.trim()) onSubmit(draft);
+        }}
+        placeholder={t.tagSelectionPlaceholder}
+        className="mt-2 h-7 w-full rounded-[8px] border border-line bg-panel-3 px-2 text-[11.5px] text-[#dfe4ea] outline-none placeholder:text-[var(--text-faint)] focus:border-accent/60"
+      />
+      <button
+        className="btn-primary mt-2 h-7 w-full !py-0 text-[11.5px]"
+        disabled={!draft.trim()}
+        onClick={() => draft.trim() && onSubmit(draft)}
+      >
+        {t.apply}
+      </button>
+    </div>
+  );
+}
+
 function TorrentListComponent({
   pluginActions = [],
   uiActions = [],
@@ -342,12 +425,19 @@ function TorrentListComponent({
   const torrents = useAppStore((s) => s.torrents);
   const filter = useAppStore((s) => s.filter);
   const search = useAppStore((s) => s.search);
-  const selectedId = useAppStore((s) => s.selectedId);
+  const selection = useAppStore((s) => s.selection);
   const engine = useAppStore((s) => s.engine);
   const zebra = useAppStore((s) => s.ui.zebraRows);
   const clouds = useAppStore((s) => s.ui.clouds);
   const cloudOpacity = useAppStore((s) => s.ui.cloudOpacity);
-  const selectTorrent = useAppStore((s) => s.selectTorrent);
+  const pauseSelected = useAppStore((s) => s.pauseSelected);
+  const resumeSelected = useAppStore((s) => s.resumeSelected);
+  const recheckSelected = useAppStore((s) => s.recheckSelected);
+  const requestRemoveMany = useAppStore((s) => s.requestRemoveMany);
+  const addTagToSelected = useAppStore((s) => s.addTagToSelected);
+  const setSeedingRules = useAppStore((s) => s.setSeedingRules);
+  const moveTorrent = useAppStore((s) => s.moveTorrent);
+  const exportTorrent = useAppStore((s) => s.exportTorrent);
   const openAddModal = useAppStore((s) => s.openAddModal);
   const pickTorrentFile = useAppStore((s) => s.pickTorrentFile);
   const pauseTorrent = useAppStore((s) => s.pauseTorrent);
@@ -546,8 +636,42 @@ function TorrentListComponent({
     const idx = new Map(queue.map((h, i) => [h, i]));
     return [...list].sort((a, b) => (idx.get(a.infoHash) ?? -1) - (idx.get(b.infoHash) ?? -1));
   }, [torrents, filter, search, queue]);
-  const selected = torrents.find((t) => t.infoHash === selectedId);
   const menuTorrent = menu ? torrents.find((t) => t.infoHash === menu.hash) : undefined;
+  const visibleIds = useMemo(() => filtered.map((t) => t.infoHash), [filtered]);
+  // Tudo o que depende da seleção nasce daqui: os marcados, o que a toolbar
+  // pode fazer com eles e qual torrent abre no painel de detalhes.
+  const selectedSet = useMemo(() => new Set(selection.ids), [selection.ids]);
+  const selectedIds = useMemo(() => filtered.filter((t) => selectedSet.has(t.infoHash)).map((t) => t.infoHash), [filtered, selectedSet]);
+  const selectedTorrents = useMemo(() => torrents.filter((t) => selectedSet.has(t.infoHash)), [torrents, selectedSet]);
+  const multi = selectedIds.length > 1;
+  // Detalhes mostram o último torrent tocado — só quando ele está na seleção.
+  const selected =
+    selection.ids.length === 1 ? torrents.find((t) => t.infoHash === selection.focus) : undefined;
+  const canResume = selectedTorrents.some((t) => t.status === 'paused');
+  const canPause = selectedTorrents.some((t) => t.status !== 'paused' && t.status !== 'error');
+  const canVerify = selectedTorrents.some((t) => t.status !== 'checking');
+  const [tagDraft, setTagDraft] = useState('');
+  const [tagMenuOpen, setTagMenuOpen] = useState(false);
+  const [menuAnchor, setMenuAnchor] = useState<{ x: number; y: number } | null>(null);
+
+  const row = useSelectionClick(visibleIds);
+  useSelectionDismiss();
+  useShiftSelectionGuard();
+  useSelectionShortcuts(visibleIds);
+
+  // Menu e popover de etiqueta agem sobre a seleção; sem seleção eles não
+  // têm alvo e ficariam abertos mostrando ações de item único.
+  useEffect(() => {
+    if (selection.ids.length > 0) return;
+    setMenu(null);
+    setTagMenuOpen(false);
+  }, [selection.ids.length]);
+
+  /** Rótulo curto da regra dentro do submenu ("ratio 1.00", "1 dia"). */
+  const seedRuleSuffix = (ratio: number, minutes: number) =>
+    [ratio > 0 ? t.seedRatioLabel(ratio) : null, minutes > 0 ? t.seedTimeValue(minutes) : null]
+      .filter(Boolean)
+      .join(' · ');
 
   const menuItems: MenuItem[] = menuTorrent
     ? [
@@ -572,8 +696,50 @@ function TorrentListComponent({
           onClick: () => void revealTorrent(menuTorrent.infoHash),
         },
         {
+          label: t.moveData,
+          icon: <FolderInput size={13} />,
+          disabled: menuTorrent.status === 'checking',
+          dividerBefore: true,
+          onClick: () => void moveTorrent(menuTorrent.infoHash),
+        },
+        {
+          label: t.exportTorrent,
+          icon: <Download size={13} />,
+          onClick: () => void exportTorrent(menuTorrent.infoHash),
+        },
+        // Regras de semeadura num submenu em cascata (o painel de detalhes tem
+        // campos livres para valores fora dos atalhos).
+        {
+          label: t.seedingRules,
+          icon: <Timer size={13} />,
+          dividerBefore: true,
+          children: [
+            ...[
+              { ratio: 1, minutes: 0 },
+              { ratio: 2, minutes: 0 },
+              { ratio: 3, minutes: 0 },
+              { ratio: 0, minutes: 1440 },
+              { ratio: 0, minutes: 4320 },
+              { ratio: 0, minutes: 10080 },
+            ].map((rule) => ({
+              label: seedRuleSuffix(rule.ratio, rule.minutes),
+              disabled:
+                menuTorrent.seedRatioLimit === rule.ratio &&
+                menuTorrent.seedTimeLimitMinutes === rule.minutes,
+              onClick: () => void setSeedingRules(menuTorrent.infoHash, rule.ratio, rule.minutes),
+            })),
+            {
+              label: t.seedRuleFollowGlobal,
+              dividerBefore: true,
+              disabled: menuTorrent.seedRatioLimit === 0 && menuTorrent.seedTimeLimitMinutes === 0,
+              onClick: () => void setSeedingRules(menuTorrent.infoHash, 0, 0),
+            },
+          ],
+        },
+        {
           label: t.copyMagnetLink,
           icon: <Link2 size={13} />,
+          dividerBefore: true,
           onClick: () => void navigator.clipboard?.writeText(menuTorrent.magnet),
         },
         {
@@ -585,6 +751,7 @@ function TorrentListComponent({
           label: t.remove,
           icon: <Trash2 size={13} />,
           danger: true,
+          dividerBefore: true,
           onClick: () => void confirmRemoveTorrent(menuTorrent.infoHash),
         },
         // itens dos plugins vêm por último, separados e com o nome do plugin à direita
@@ -597,57 +764,111 @@ function TorrentListComponent({
         })),
       ]
     : [];
-  const canPause =
-    selected !== undefined &&
-    (selected.status === 'downloading' || selected.status === 'seeding' || selected.status === 'checking');
-  const canResume = selected?.status === 'paused';
+
+  /**
+   * Clique na linha: o `pointerdown` já aplicou o modo (só / Ctrl / Shift) e
+   * o `click` só cuida do caso especial de largar o único torrent marcado.
+   * Clique que veio de um arraste é descartado.
+   */
+  const onRowClick = (hash: string, e: React.MouseEvent) => {
+    if (suppressClick.current) {
+      suppressClick.current = false;
+      row.cancel();
+      return;
+    }
+    if (row.release(hash, e)) return;
+    // Fallback: teclado/script que dispare só o `click`, sem `pointerdown`.
+    if (!useAppStore.getState().selection.ids.includes(hash)) {
+      row.press(hash, { ...e, button: 0 });
+    }
+  };
+
+  /** Turma do menu contextual: a seleção toda quando o clique foi numa linha selecionada. */
+  const batch = multi && menuTorrent ? selectedIds : [];
+  const batchMenuItems: MenuItem[] =
+    batch.length > 1
+      ? [
+          {
+            label: t.resumeSelection,
+            icon: <Play size={13} />,
+            disabled: !canResume,
+            onClick: () => void resumeSelected(batch),
+          },
+          {
+            label: t.pauseSelection,
+            icon: <Pause size={13} />,
+            disabled: !canPause,
+            onClick: () => void pauseSelected(batch),
+          },
+          {
+            label: t.verifySelection,
+            icon: <ShieldCheck size={13} />,
+            disabled: !canVerify,
+            onClick: () => void recheckSelected(batch),
+          },
+          {
+            label: t.tagSelection,
+            icon: <Tag size={13} />,
+            dividerBefore: true,
+            onClick: () => setTagMenuOpen(true),
+          },
+          {
+            label: t.removeSelection,
+            icon: <Trash2 size={13} />,
+            danger: true,
+            dividerBefore: true,
+            onClick: () => requestRemoveMany(),
+          },
+          ...pluginActions.map((action, index) => ({
+            label: action.label,
+            icon: <Plug size={13} />,
+            shortcut: action.pluginName,
+            dividerBefore: index === 0,
+            onClick: () =>
+              selectedTorrents.forEach((torrent) => runPluginAction(action, torrent)),
+          })),
+        ]
+      : [];
+
   const engineReady = engine.state === 'ready';
 
   return (
     <div className="panel flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* Toolbar */}
-      <div className="flex items-center gap-1 border-b border-line px-3 py-2">
+      <div data-keeps-selection className="flex items-center gap-1 border-b border-line px-3 py-2">
         <button className="btn-primary !px-3 !py-1.5" onClick={() => openAddModal()}>
           <Plus size={14} />
           <span>{t.addTorrent}</span>
         </button>
         <div className="mx-1.5 h-5 w-px bg-line" />
-        <button className="btn-icon" data-tip={t.addMagnetTip} aria-label={t.addMagnetTip} onClick={() => openAddModal()}>
+        <button className="btn-icon icon-blue" data-tip={t.addMagnetTip} aria-label={t.addMagnetTip} onClick={() => openAddModal()}>
           <Link2 size={15} />
         </button>
-        <button className="btn-icon" data-tip={t.openTorrentFileTip} aria-label={t.openTorrentFileTip} onClick={() => void pickTorrentFile()}>
+        <button className="btn-icon icon-blue" data-tip={t.openTorrentFileTip} aria-label={t.openTorrentFileTip} onClick={() => void pickTorrentFile()}>
           <FilePlus2 size={15} />
         </button>
         <div className="mx-1.5 h-5 w-px bg-line" />
         <button
-          className="btn-icon"
-          data-tip={t.resumeSelected} aria-label={t.resumeSelected}
+          className="btn-icon icon-green"
+          data-tip={multi ? t.resumeSelection : t.resumeSelected} aria-label={t.resumeSelected}
           disabled={!canResume}
-          onClick={() => selected && void resumeTorrent(selected.infoHash)}
+          onClick={() => (multi ? void resumeSelected(selectedIds) : selected && void resumeTorrent(selected.infoHash))}
         >
           <Play size={15} />
         </button>
         <button
-          className="btn-icon"
-          data-tip={t.pauseSelected} aria-label={t.pauseSelected}
+          className="btn-icon icon-amber"
+          data-tip={multi ? t.pauseSelection : t.pauseSelected} aria-label={t.pauseSelected}
           disabled={!canPause}
-          onClick={() => selected && void pauseTorrent(selected.infoHash)}
+          onClick={() => (multi ? void pauseSelected(selectedIds) : selected && void pauseTorrent(selected.infoHash))}
         >
           <Pause size={15} />
         </button>
         <button
-          className="btn-icon"
-          data-tip="Verificar integridade" aria-label="Verificar integridade"
-          disabled={!selected || selected.status === 'checking'}
-          onClick={() => selected && void recheckTorrent(selected.infoHash)}
-        >
-          <ShieldCheck size={15} />
-        </button>
-        <button
-          className="btn-icon"
-          data-tip={t.removeTip} aria-label={t.removeTip}
-          disabled={!selected}
-          onClick={() => selected && void confirmRemoveTorrent(selected.infoHash)}
+          className="btn-icon icon-red"
+          data-tip={multi ? t.removeSelection : t.removeTip} aria-label={t.removeTip}
+          disabled={selectedIds.length === 0}
+          onClick={() => (multi ? requestRemoveMany() : selected && void confirmRemoveTorrent(selected.infoHash))}
         >
           <Trash2 size={15} />
         </button>
@@ -677,7 +898,9 @@ function TorrentListComponent({
           );
         })}
         <span className="text-[11px] tabular-nums text-[var(--text-faint)]">
-          {t.torrentCount(filtered.length)}
+          {multi
+            ? `${t.selectedCount(selectedIds.length)} / ${t.torrentCount(filtered.length)}`
+            : t.torrentCount(filtered.length)}
         </span>
       </div>
 
@@ -685,6 +908,7 @@ function TorrentListComponent({
       <div className="min-h-0 flex-1 overflow-auto">
         <div className="flex min-h-full flex-col" style={{ minWidth: minWidth }}>
           <div
+            data-keeps-selection
             className={'sticky top-0 z-10 grid gap-x-4 border-b border-line bg-panel-2 py-1.5'}
             style={{ gridTemplateColumns: template, paddingLeft: 12, paddingRight: 24 }}
           >
@@ -772,7 +996,7 @@ function TorrentListComponent({
                   key={torrent.infoHash}
                   torrent={torrent}
                   index={index}
-                  selected={torrent.infoHash === selectedId}
+                  selected={selectedSet.has(torrent.infoHash)}
                   zebra={zebra}
                   dragging={dragHash === torrent.infoHash}
                   cols={cols}
@@ -780,17 +1004,18 @@ function TorrentListComponent({
                   innerRef={(el) => {
                     rowRefs.current[torrent.infoHash] = el;
                   }}
-                  onPointerDown={(e) => startRowDrag(torrent.infoHash, e)}
-                  onSelect={() => {
-                    if (suppressClick.current) {
-                      suppressClick.current = false;
-                      return;
-                    }
-                    selectTorrent(torrent.infoHash);
+                  onPointerDown={(e) => {
+                    // Seleciona já no press (o clique-fora limpa antes dele) e só
+                    // depois arma o arraste, que não mexe na seleção.
+                    row.press(torrent.infoHash, e);
+                    startRowDrag(torrent.infoHash, e);
                   }}
+                  onSelect={(e) => onRowClick(torrent.infoHash, e)}
                   onContextMenu={(e) => {
                     e.preventDefault();
-                    selectTorrent(torrent.infoHash);
+                    // Botão direito fora da seleção abre o menu só para aquela linha.
+                    row.contextual(torrent.infoHash);
+                    setMenuAnchor({ x: e.clientX, y: e.clientY });
                     setMenu({ x: e.clientX, y: e.clientY, hash: torrent.infoHash });
                   }}
                 />
@@ -808,8 +1033,28 @@ function TorrentListComponent({
         </div>
       </div>
 
-      {menu && menuTorrent && (
-        <ContextMenu x={menu.x} y={menu.y} items={menuItems} onClose={() => setMenu(null)} />
+      {menu && menuTorrent && selection.ids.length > 0 && (
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          items={batch.length > 1 ? batchMenuItems : menuItems}
+          onClose={() => setMenu(null)}
+        />
+      )}
+
+      {tagMenuOpen && (
+        <TagBatchPopover
+          anchor={menuAnchor}
+          count={selectedIds.length}
+          draft={tagDraft}
+          onDraft={setTagDraft}
+          onSubmit={(tag) => {
+            void addTagToSelected(tag, selectedIds);
+            setTagDraft('');
+            setTagMenuOpen(false);
+          }}
+          onClose={() => setTagMenuOpen(false)}
+        />
       )}
     </div>
   );

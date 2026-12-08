@@ -28,6 +28,10 @@ export const defaultSettings: Settings = {
   blocklistPath: '',
   maxActiveDownloads: 0,
   closeToTray: true,
+  seedRatioLimit: 0,
+  seedTimeLimitMinutes: 0,
+  notifyOnComplete: true,
+  onCompleteAction: 'none',
 };
 
 /** Configurações de comportamento — só do frontend, salvas em localStorage. */
@@ -108,9 +112,83 @@ interface SnapshotState {
   stats: GlobalStats;
   settings: Settings;
   pendingRestart: string[];
-  selectedId: string | null;
+  /**
+   * Torrents marcados na lista — a única fonte da seleção.
+   *
+   * Invariantes, garantidas por `normalizeSelection`:
+   * - só entram hashes que existem agora (torrent removido sai sozinho);
+   * - o foco é sempre um dos marcados, ou null quando nada está marcado —
+   *   não existe "torrent em foco" sem seleção;
+   * - nada é escolhido sem alguém clicar: um snapshot novo jamais marca um
+   *   torrent por conta própria.
+   */
+  selection: Selection;
   speedHistory: Record<string, SpeedPoint[]>;
   globalHistory: SpeedPoint[];
+}
+
+/**
+ * Seleção da lista, como um valor só.
+ *
+ * `ids` são os torrents marcados (na ordem em que foram escolhidos);
+ * `focus` é o último deles por onde o usuário passou — tira o painel de
+ * detalhes de um item ambíguo quando há vários; `anchor` é o ponto de onde
+ * o Shift+clique mede o intervalo na ordem visível.
+ */
+export interface Selection {
+  ids: string[];
+  focus: string | null;
+  anchor: string | null;
+}
+
+export const EMPTY_SELECTION: Selection = { ids: [], focus: null, anchor: null };
+
+/**
+ * Única porta de saída de uma seleção: tira hashes mortos e repete o
+ * invariante em quem chama, inclusive ao chegar um snapshot novo.
+ */
+function normalizeSelection(selection: Selection, alive: Set<string>): Selection {
+  const ids = selection.ids.filter((id, index) => alive.has(id) && selection.ids.indexOf(id) === index);
+  const focus = selection.focus && ids.includes(selection.focus) ? selection.focus : (ids[ids.length - 1] ?? null);
+  const anchor = selection.anchor && ids.includes(selection.anchor) ? selection.anchor : focus;
+  const same =
+    ids.length === selection.ids.length &&
+    ids.every((id, index) => id === selection.ids[index]) &&
+    focus === selection.focus &&
+    anchor === selection.anchor;
+  return same ? selection : { ids, focus, anchor };
+}
+
+/**
+ * Resolve um clique: `single` deixa só ele, `toggle` (Ctrl) soma/remove e
+ * `range` (Shift) pega da âncora até ele na ordem visível.
+ */
+function pickSelection(
+  selection: Selection,
+  id: string,
+  mode: 'single' | 'toggle' | 'range',
+  list: readonly string[],
+): Selection {
+  if (mode === 'toggle') {
+    const ids = selection.ids.includes(id)
+      ? selection.ids.filter((item) => item !== id)
+      : [...selection.ids, id];
+    // Somar move o foco para o novo item; remover só perde o foco se era ele
+    // (aí o foco cai no último marcado, nunca num que o usuário acabou de soltar).
+    const focus = ids.includes(id) ? id : ids.includes(selection.focus ?? '') ? selection.focus : null;
+    return { ids, focus, anchor: id };
+  }
+  if (mode === 'range') {
+    const anchor = selection.anchor && list.includes(selection.anchor) ? selection.anchor : selection.focus;
+    const from = anchor ? list.indexOf(anchor) : -1;
+    const to = list.indexOf(id);
+    if (from >= 0 && to >= 0) {
+      const [start, end] = from <= to ? [from, to] : [to, from];
+      // A âncora não muda no Shift: clicar duas vezes alarga a partir do mesmo ponto.
+      return { ids: list.slice(start, end + 1), focus: id, anchor };
+    }
+  }
+  return { ids: [id], focus: id, anchor: id };
 }
 
 function fromSnapshot(snapshot: Snapshot, current: SnapshotState): SnapshotState {
@@ -132,10 +210,7 @@ function fromSnapshot(snapshot: Snapshot, current: SnapshotState): SnapshotState
     stats: snapshot.stats,
     settings: snapshot.settings,
     pendingRestart: snapshot.pendingRestart ?? [],
-    selectedId:
-      current.selectedId && alive.has(current.selectedId)
-        ? current.selectedId
-        : (snapshot.torrents[0]?.infoHash ?? null),
+    selection: normalizeSelection(current.selection, alive),
     speedHistory,
     globalHistory: appendHistory(current.globalHistory, {
       t: now,
@@ -161,7 +236,30 @@ export interface AppState extends SnapshotState {
 
   initialize: () => Promise<() => void>;
   refresh: () => Promise<void>;
+  /** Deixa um torrent marcado (usado ao adicionar, para abrir os detalhes dele). */
   selectTorrent: (id: string) => void;
+  /**
+   * Seleção da lista. `mode` segue os modificadores do clique: `toggle` (Ctrl)
+   * soma/remove um item, `range` (Shift) pega da âncora até ele. `list` é a
+   * ordem visível, o que a seleção em intervalo precisa.
+   */
+  selectTorrentAt: (id: string, mode: 'single' | 'toggle' | 'range', list: readonly string[]) => void;
+  /** Marca todos os visíveis; já estão todos marcados = desmarca todos. */
+  selectAllVisible: (list: readonly string[]) => void;
+  /** Desmarca tudo, inclusive o torrent em foco. */
+  clearSelection: () => void;
+  // Ações em lote recebem a lista de alvos pronta: é a lista quem sabe o que
+  // está visível e selecionado, e o store fica sem segunda fonte da seleção.
+  pauseSelected: (ids: string[]) => Promise<void>;
+  resumeSelected: (ids: string[]) => Promise<void>;
+  recheckSelected: (ids: string[]) => Promise<void>;
+  removeSelected: (ids: string[], deleteFiles: boolean) => Promise<void>;
+  addTagToSelected: (tag: string, ids: string[]) => Promise<void>;
+  setSeedingRules: (id: string, ratio: number, minutes: number) => Promise<void>;
+  /** Escolhe a pasta e move os dados do torrent (o motor reabre no destino). */
+  moveTorrent: (id: string) => Promise<void>;
+  /** Escolhe onde salvar e grava o .torrent original. */
+  exportTorrent: (id: string) => Promise<void>;
   setFilter: (filter: FilterId) => void;
   setView: (view: ViewId) => void;
   setSearch: (query: string) => void;
@@ -195,7 +293,10 @@ export interface AppState extends SnapshotState {
   confirmRemoveTorrent: (id: string) => Promise<void>;
   /** infoHash do torrent com o diálogo de remoção aberto; null = fechado. */
   removeDialog: string | null;
+  /** Mesmo diálogo, para a seleção: quantos torrents saem e se os arquivos vão junto. */
+  removeManyOpen: boolean;
   closeRemoveDialog: () => void;
+  requestRemoveMany: () => void;
   ui: UiSettings;
   saveUi: (ui: UiSettings) => void;
   revealTorrent: (id: string) => Promise<void>;
@@ -231,7 +332,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   settings: defaultSettings,
   pendingRestart: [],
   ui: initialUi,
-  selectedId: null,
+  selection: EMPTY_SELECTION,
   speedHistory: {},
   globalHistory: [],
   filter: 'all',
@@ -308,7 +409,23 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
-  selectTorrent: (id) => set({ selectedId: id }),
+  selectTorrent: (id) => set({ selection: { ids: [id], focus: id, anchor: id } }),
+
+  selectTorrentAt: (id, mode, list) =>
+    set((state) => {
+      const next = pickSelection(state.selection, id, mode, list);
+      return next === state.selection ? {} : { selection: next };
+    }),
+
+  selectAllVisible: (list) =>
+    set((state) => {
+      const all = list.length > 0 && list.every((id) => state.selection.ids.includes(id));
+      if (all) return { selection: EMPTY_SELECTION };
+      const first = list[0] ?? null;
+      return { selection: { ids: [...list], focus: first, anchor: first } };
+    }),
+
+  clearSelection: () => set({ selection: EMPTY_SELECTION }),
   setFilter: (filter) => set({ filter }),
   setView: (view) => {
     try {
@@ -351,7 +468,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ busy: true });
     try {
       const torrent = await engineApi.addMagnet(trimmed);
-      set({ busy: false, addModalOpen: false, selectedId: torrent.infoHash, view: 'torrents' });
+      set({
+        busy: false,
+        addModalOpen: false,
+        view: 'torrents',
+        selection: { ids: [torrent.infoHash], focus: torrent.infoHash, anchor: torrent.infoHash },
+      });
       return { ok: true };
     } catch (err) {
       set({ busy: false });
@@ -366,7 +488,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ busy: true });
     try {
       const torrent = await engineApi.addTorrentFile(path);
-      set({ busy: false, addModalOpen: false, selectedId: torrent.infoHash, view: 'torrents' });
+      set({
+        busy: false,
+        addModalOpen: false,
+        view: 'torrents',
+        selection: { ids: [torrent.infoHash], focus: torrent.infoHash, anchor: torrent.infoHash },
+      });
       return { ok: true };
     } catch (err) {
       set({ busy: false });
@@ -393,7 +520,12 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ busy: true });
     try {
       const torrent = await engineApi.addTorrentSelected(kind, source, folder, onlyFiles, start);
-      set({ busy: false, addModalOpen: false, selectedId: torrent.infoHash, view: 'torrents' });
+      set({
+        busy: false,
+        addModalOpen: false,
+        view: 'torrents',
+        selection: { ids: [torrent.infoHash], focus: torrent.infoHash, anchor: torrent.infoHash },
+      });
       return { ok: true };
     } catch (err) {
       set({ busy: false });
@@ -473,14 +605,133 @@ export const useAppStore = create<AppState>((set, get) => ({
   removeTorrent: async (id, deleteFiles = false) => {
     try {
       await engineApi.remove(id, deleteFiles);
+      const torrents = get().torrents.filter((torrent) => torrent.infoHash !== id);
       set((state) => ({
-        selectedId: state.selectedId === id ? null : state.selectedId,
+        selection: normalizeSelection(state.selection, new Set(torrents.map((torrent) => torrent.infoHash))),
       }));
     } catch (err) {
       set({ error: errorText(err) });
     }
   },
 
+  // ---------------------------------------------------------------------
+  // Ações em lote: o mesmo que uma ação por torrent, aplicado a vários.
+  // ---------------------------------------------------------------------
+
+  pauseSelected: async (ids) => {
+    for (const id of ids) {
+      try {
+        await engineApi.pause(id);
+      } catch (err) {
+        set({ error: errorText(err) });
+        break;
+      }
+    }
+  },
+
+  resumeSelected: async (ids) => {
+    for (const id of ids) {
+      try {
+        await engineApi.resume(id);
+      } catch (err) {
+        set({ error: errorText(err) });
+        break;
+      }
+    }
+  },
+
+  recheckSelected: async (ids) => {
+    for (const id of ids) {
+      try {
+        await engineApi.recheck(id);
+      } catch (err) {
+        set({ error: errorText(err) });
+        break;
+      }
+    }
+    void get().refresh();
+  },
+
+  removeSelected: async (ids, deleteFiles) => {
+    for (const id of ids) {
+      try {
+        await engineApi.remove(id, deleteFiles);
+      } catch (err) {
+        set({ error: errorText(err) });
+        break;
+      }
+    }
+    const alive = new Set(get().torrents.map((torrent) => torrent.infoHash));
+    set((state) => ({
+      selection: normalizeSelection(
+        { ...state.selection, ids: state.selection.ids.filter((id) => !ids.includes(id)) },
+        alive,
+      ),
+      removeManyOpen: false,
+    }));
+  },
+
+  addTagToSelected: async (tag, ids) => {
+    const clean = tag.trim();
+    if (!clean) return;
+    for (const id of ids) {
+      const torrent = get().torrents.find((item) => item.infoHash === id);
+      if (!torrent || torrent.tags.includes(clean)) continue;
+      try {
+        await engineApi.setTags(id, [...torrent.tags, clean]);
+      } catch (err) {
+        set({ error: errorText(err) });
+        break;
+      }
+    }
+  },
+
+  setSeedingRules: async (id, ratio, minutes) => {
+    try {
+      await engineApi.setSeedingRules(id, ratio, minutes);
+    } catch (err) {
+      set({ error: errorText(err) });
+    }
+  },
+
+  moveTorrent: async (id) => {
+    if (!isDesktop()) return;
+    let destination: string | null = null;
+    try {
+      const picked = await engineApi.pickDirectory();
+      destination = typeof picked === 'string' ? picked : null;
+    } catch (err) {
+      set({ error: errorText(err) });
+      return;
+    }
+    if (!destination) return;
+    set({ busy: true });
+    try {
+      const snapshot = await engineApi.moveTorrent(id, destination);
+      set((state) => ({ ...fromSnapshot(snapshot, state), busy: false }));
+    } catch (err) {
+      set({ busy: false, error: errorText(err) });
+      return;
+    }
+    // Os dados podem estar em outro disco, então a verificação demora: a
+    // lista é atualizada já, e a próxima leitura traz o resultado dela.
+    void get().refresh();
+  },
+
+  exportTorrent: async (id) => {
+    if (!isDesktop()) return;
+    const torrent = get().torrents.find((item) => item.infoHash === id);
+    if (!torrent) return;
+    try {
+      const path = await engineApi.saveTorrentFile({
+        name: `${safeFileName(torrent.name)}.torrent`,
+      });
+      if (!path) return;
+      await engineApi.exportTorrent(id, path);
+    } catch (err) {
+      set({ error: errorText(err) });
+    }
+  },
   confirmRemoveTorrent: async (id) => {
     const torrent = get().torrents.find((item) => item.infoHash === id);
     if (!torrent) return;
@@ -492,7 +743,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   removeDialog: null,
-  closeRemoveDialog: () => set({ removeDialog: null }),
+  removeManyOpen: false,
+  closeRemoveDialog: () => set({ removeDialog: null, removeManyOpen: false }),
+  requestRemoveMany: () => set({ removeManyOpen: true }),
 
   saveUi: (ui) => {
     const next = { ...defaultUi, ...ui, language: normalizeLocale(ui.language) };
@@ -580,9 +833,18 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   getSelectedTorrent: () => {
     const state = get();
-    return state.torrents.find((torrent) => torrent.infoHash === state.selectedId);
+    const focus = state.selection.focus;
+    return focus ? state.torrents.find((torrent) => torrent.infoHash === focus) : undefined;
   },
 }));
+
+
+
+/** Nome de arquivo seguro para o .torrent exportado. */
+function safeFileName(name: string): string {
+  const clean = name.replace(/[\\/:*?"<>|]+/g, '_').replace(/\s+/g, ' ').trim();
+  return clean || 'torrent';
+}
 
 /* O aviso de erro é efêmero: some sozinho depois de alguns segundos. O botão
    de fechar continua no aviso para quem quiser adiantar. Fica aqui, num único

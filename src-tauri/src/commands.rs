@@ -1,4 +1,4 @@
-﻿use std::sync::Arc;
+use std::sync::Arc;
 
 use tauri::{AppHandle, Emitter, Manager, State};
 use tokio::sync::RwLock;
@@ -21,6 +21,21 @@ pub struct AppUpdateInfo {
 #[tauri::command]
 pub fn get_app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
+}
+
+/// A interface avisa o idioma atual; bandeja e notificações nativas seguem.
+#[tauri::command]
+pub async fn set_language(app: AppHandle, locale: String) {
+    crate::locale::set(&locale);
+    crate::tray::localize(&app);
+    emit_snapshot(&app).await;
+}
+
+/// A janela nasce oculta para o WebView2 não piscar branco. O frontend chama
+/// isto quando o primeiro frame já foi pintado.
+#[tauri::command]
+pub fn frontend_ready(app: AppHandle) {
+    crate::mark_frontend_ready(&app);
 }
 
 /// Fontes (magnet/.torrent) entregues pelo sistema (arrastar-e-soltar, "abrir com", CLI),
@@ -111,6 +126,37 @@ impl AppState {
         Ok(self.snapshot().await)
     }
 
+    /// Pausa ou retoma a biblioteca inteira (menu da bandeja).
+    pub async fn set_all_paused(&self, paused: bool) -> Result<Snapshot, String> {
+        if let Some(engine) = self.engine().await {
+            if paused {
+                engine.pause_all().await.map_err(message)?;
+            } else {
+                engine.resume_all().await.map_err(message)?;
+            }
+        }
+        Ok(self.snapshot().await)
+    }
+
+    /// Troca um dos limites globais de velocidade sem reiniciar o motor.
+    pub async fn set_speed_limits(
+        &self,
+        download: Option<u32>,
+        upload: Option<u32>,
+    ) -> Result<Snapshot, String> {
+        let engine = engine_or_err(self).await?;
+        let mut settings = engine.saved_settings().await;
+        if let Some(value) = download {
+            settings.max_download_speed = value;
+        }
+        if let Some(value) = upload {
+            settings.max_upload_speed = value;
+        }
+        let saved = engine.update_settings(settings).await.map_err(message)?;
+        *self.settings.write().await = saved;
+        Ok(self.snapshot().await)
+    }
+
     pub async fn restart_engine(&self, app: &tauri::AppHandle) -> Result<u16, String> {
         let _guard = self.lifecycle.lock().await;
         let current = self.engine().await;
@@ -166,7 +212,8 @@ impl AppState {
 
 pub async fn emit_snapshot(app: &AppHandle) {
     let snapshot = app.state::<AppState>().snapshot().await;
-    if let Err(err) = app.emit("engine:snapshot", snapshot) {
+    crate::tray::sync(app, Some(&snapshot));
+    if let Err(err) = app.emit("engine:snapshot", &snapshot) {
         tracing::debug!("falha ao emitir snapshot: {err}");
     }
 }
@@ -343,6 +390,54 @@ pub async fn set_tags(
     Ok(())
 }
 
+
+#[tauri::command]
+pub async fn set_seeding_rules(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    info_hash: String,
+    ratio: f64,
+    minutes: u32,
+) -> Result<(), String> {
+    let engine = engine_or_err(&state).await?;
+    engine
+        .set_seeding_rules(&info_hash, ratio, minutes)
+        .await
+        .map_err(message)?;
+    emit_snapshot(&app).await;
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn move_torrent(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    info_hash: String,
+    destination: String,
+) -> Result<Snapshot, String> {
+    let engine = engine_or_err(&state).await?;
+    engine
+        .move_torrent(&info_hash, std::path::Path::new(&destination))
+        .await
+        .map_err(message)?;
+    let snapshot = state.snapshot().await;
+    emit_snapshot(&app).await;
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub async fn export_torrent(
+    state: State<'_, AppState>,
+    info_hash: String,
+    path: String,
+) -> Result<(), String> {
+    let engine = engine_or_err(&state).await?;
+    engine
+        .export_torrent(&info_hash, std::path::Path::new(&path))
+        .await
+        .map_err(message)
+}
+
 #[tauri::command]
 pub async fn save_settings(
     app: AppHandle,
@@ -352,6 +447,8 @@ pub async fn save_settings(
 ) -> Result<Snapshot, String> {
     let engine = engine_or_err(&state).await?;
     let saved = engine.update_settings(settings).await.map_err(message)?;
+    // Limite novo pode valer já: quem estourou o ratio para na hora.
+    engine.enforce_seed_limits().await.map_err(message)?;
     if restart.unwrap_or(false) {
         state
             .restart_engine(&app)

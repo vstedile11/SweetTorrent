@@ -100,6 +100,15 @@ export interface Torrent {
   savePath: string;
   tags: string[];
   error: string | null;
+  /** Regras de semeadura efetivas (próprias ou herdadas do global). */
+  seedRatioLimit: number;
+  seedTimeLimitMinutes: number;
+  /** 0 quando não há regra de tempo ativa. */
+  seedTimeLimitSeconds: number;
+  /** Segundos já semeados desde que o download terminou. */
+  seedingSeconds: number;
+  /** Parado automaticamente por uma regra de semeadura. */
+  seedingDone: boolean;
 }
 
 /**
@@ -156,6 +165,14 @@ export interface Settings {
   maxActiveDownloads: number;
   /** Fechar a janela esconde para a bandeja em vez de encerrar o app. */
   closeToTray: boolean;
+  /** Parar de semear ao atingir este ratio; 0 = nunca. */
+  seedRatioLimit: number;
+  /** Parar depois deste tempo semeando, em minutos; 0 = nunca. */
+  seedTimeLimitMinutes: number;
+  /** Avisar pelo sistema quando um download terminar. */
+  notifyOnComplete: boolean;
+  /** O que fazer quando todos os downloads terminarem. */
+  onCompleteAction: 'none' | 'openFolder' | 'sleep' | 'shutdown' | 'quit';
 }
 
 export type EngineState = 'starting' | 'ready' | 'error' | 'unavailable';

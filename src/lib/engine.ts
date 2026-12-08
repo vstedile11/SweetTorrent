@@ -1,7 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
-import { ask, open } from '@tauri-apps/plugin-dialog';
+import { ask, open, save } from '@tauri-apps/plugin-dialog';
 import { revealItemInDir } from '@tauri-apps/plugin-opener';
 import { check } from '@tauri-apps/plugin-updater';
 import type { PendingSource, RecheckReport, Settings, Snapshot, Torrent, TorrentDetails, TorrentPreview } from './types';
@@ -18,6 +18,8 @@ export interface AppUpdateInfo {
 }
 
 export const engineApi = {
+  /** A janela nasce oculta; avisa o Rust quando o primeiro frame já pintou. */
+  ready: () => invoke<void>('frontend_ready'),
   snapshot: () => invoke<Snapshot>('get_snapshot'),
   /** Arquivos, trackers e mapa de peças de um torrent (só o painel pede). */
   details: (infoHash: string) => invoke<TorrentDetails>('get_torrent_details', { infoHash }),
@@ -47,6 +49,14 @@ export const engineApi = {
   setFileSelection: (infoHash: string, fileIndices: number[]) =>
     invoke<void>('set_file_selection', { infoHash, fileIndices }),
   setTags: (infoHash: string, tags: string[]) => invoke<void>('set_tags', { infoHash, tags }),
+  setSeedingRules: (infoHash: string, ratio: number, minutes: number) =>
+    invoke<void>('set_seeding_rules', { infoHash, ratio, minutes }),
+  /** Move os dados para outra pasta; o motor reabre o torrent no destino. */
+  moveTorrent: (infoHash: string, destination: string) =>
+    invoke<Snapshot>('move_torrent', { infoHash, destination }),
+  /** Grava o .torrent original no caminho escolhido. */
+  exportTorrent: (infoHash: string, path: string) =>
+    invoke<void>('export_torrent', { infoHash, path }),
   saveSettings: (settings: Settings, restart = false) =>
     invoke<Snapshot>('save_settings', { settings, restart }),
   restartEngine: () => invoke<Snapshot>('restart_engine'),
@@ -56,6 +66,8 @@ export const engineApi = {
   applyLiveSettings: (maxActiveDownloads: number) =>
     invoke<Snapshot>('apply_live_settings', { maxActiveDownloads }),
   getAppVersion: () => invoke<string>('get_app_version'),
+  /** Mantém bandeja e notificações nativas no idioma da interface. */
+  setLanguage: (locale: string) => invoke<void>('set_language', { locale }),
   checkAppUpdate: async (): Promise<AppUpdateInfo | null> => {
     if (!isDesktop()) return null;
     try {
@@ -93,6 +105,12 @@ export const engineApi = {
   pickTorrentFile: () =>
     open({ multiple: false, directory: false, filters: [{ name: 'Torrent', extensions: ['torrent'] }] }),
   pickDirectory: () => open({ multiple: false, directory: true }),
+  /** Diálogo "salvar como" do arquivo .torrent exportado. */
+  saveTorrentFile: (options: { name: string }) =>
+    save({
+      defaultPath: options.name,
+      filters: [{ name: 'Torrent', extensions: ['torrent'] }],
+    }),
   reveal: (path: string) => revealItemInDir(path),
   /** Pergunta de verdade: devolve true/false. Nunca use para só informar. */
   ask: (text: string, title: string) => ask(text, { title, kind: 'warning' }),

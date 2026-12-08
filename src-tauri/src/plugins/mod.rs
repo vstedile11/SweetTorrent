@@ -904,9 +904,17 @@ mod tests {
 
     #[test]
     fn plugin_de_exemplo_sai_do_bundle_sem_assets_externos() {
-        // o plugin real do repositório: se ele sair com <link>/<script src>,
-        // o iframe abre vazio (sem CSS nem JS) — foi o bug do painel em branco
-        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins/relatorio/ui");
+        // o plugin real de exemplo (plugins/ é cópia local, fora do git): se
+        // ele sair com <link>/<script src>, o iframe abre vazio (sem CSS nem
+        // JS) — foi o bug do painel em branco. Sem a pasta, o teste não vale.
+        let Some(base) = ["relatorio", "report"]
+            .iter()
+            .map(|name| Path::new(env!("CARGO_MANIFEST_DIR")).join("../plugins").join(name).join("ui"))
+            .find(|path| path.join("index.html").exists())
+        else {
+            eprintln!("plugin de exemplo não está em plugins/; teste ignorado");
+            return;
+        };
         let html = std::fs::read_to_string(base.join("index.html")).unwrap();
         let out = inline_assets(&html, &base);
         assert!(!out.contains("href='style.css'"), "{out}");

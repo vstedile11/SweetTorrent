@@ -160,6 +160,37 @@ textarea:focus-visible,
   .btn-icon:disabled {
     @apply opacity-35 cursor-default pointer-events-none;
   }
+  /* Ações rápidas da lista: ícone na cor da ação e realce suave no hover.
+     As regras são mais específicas que .btn-icon:hover para a cor não virar
+     branco ao passar o mouse. */
+  .btn-icon.icon-blue {
+    color: #5aa9ff;
+  }
+  .btn-icon.icon-blue:hover {
+    background: rgba(90, 169, 255, 0.14);
+    color: #9ccbff;
+  }
+  .btn-icon.icon-green {
+    color: var(--green);
+  }
+  .btn-icon.icon-green:hover {
+    background: rgba(62, 207, 106, 0.14);
+    color: #74e59a;
+  }
+  .btn-icon.icon-amber {
+    color: var(--amber);
+  }
+  .btn-icon.icon-amber:hover {
+    background: rgba(234, 184, 79, 0.14);
+    color: #f2cd7a;
+  }
+  .btn-icon.icon-red {
+    color: var(--red);
+  }
+  .btn-icon.icon-red:hover {
+    background: rgba(240, 109, 109, 0.14);
+    color: #ff9494;
+  }
   .input {
     @apply rounded-field border border-white/[0.07] bg-panel-2 px-3 text-[13px] text-[var(--text)] placeholder:text-[var(--text-faint)] outline-none transition-colors;
   }
@@ -174,6 +205,11 @@ textarea:focus-visible,
   }
   .th {
     @apply text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--text-faint)] select-none;
+  }
+  /* Shift+clique seleciona intervalo: com Shift apertado a webview não pode
+     entrar em seleção de texto e arrastar os spans das linhas. */
+  .st-shift {
+    user-select: none;
   }
 }
 
@@ -268,6 +304,11 @@ textarea:focus-visible,
   /* pausa quando a lista sai de cena (aba escondida, janela minimizada) */
   animation-play-state: running;
 }
+/* Nenhum arraste nativo de texto na lista: a reordenação usa pointer events. */
+[data-torrent-row] {
+  -webkit-user-drag: none;
+}
+
 .cloud-a {
   top: 0%;
   width: 340px;

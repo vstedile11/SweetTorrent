@@ -1,11 +1,12 @@
 import { memo, useEffect, useState } from 'react';
-import { Info, HardDrive, Users, Radio, Activity, Copy, Check, CheckSquare, Square, X, ChevronUp, ArrowDown, ArrowUp } from 'lucide-react';
+import { Info, HardDrive, Users, Radio, Activity, Copy, Check, CheckSquare, Square, X, ChevronUp, ArrowDown, ArrowUp, FolderInput, Download } from 'lucide-react';
 import { useAppStore } from '../store/appStore';
 import { engineApi } from '../lib/engine';
 import { formatBytes, formatSpeed, formatEta, formatDate, formatPercent, statusTone } from '../lib/format';
 import { SpeedGraph } from './SpeedGraph';
 import type { PieceMap, Torrent, TorrentDetails, TorrentFile } from '../lib/types';
 import { useT, useLocale } from '../i18n/useT';
+import { clampRatio } from './SettingsModal';
 
 // easing "emphasized decelerate" do Material — igual ao da sidebar
 
@@ -211,6 +212,8 @@ function Overview({ torrent, details, t, locale }: { torrent: Torrent; details: 
   const [copied, setCopied] = useState(false);
   const [tagInput, setTagInput] = useState('');
   const setTags = useAppStore((s) => s.setTags);
+  const moveTorrent = useAppStore((s) => s.moveTorrent);
+  const exportTorrent = useAppStore((s) => s.exportTorrent);
   const hasMeta = torrent.size > 0 || (details?.files.length ?? 0) > 0;
   const remaining = Math.max(0, torrent.size - torrent.downloaded);
 
@@ -321,8 +324,49 @@ function Overview({ torrent, details, t, locale }: { torrent: Torrent; details: 
           {torrent.checkedBytes !== null && torrent.checkedBytes > 0 && (
             <Stat label={t.verifiedOnDisk} value={formatBytes(torrent.checkedBytes)} />
           )}
+          <Stat
+            label={t.seedingTime}
+            value={torrent.completedAt === null ? '—' : formatEta(Math.round(torrent.seedingSeconds), locale)}
+          />
+          <Stat
+            label={t.seedingRules}
+            value={
+              torrent.seedRatioLimit === 0 && torrent.seedTimeLimitMinutes === 0
+                ? t.seedRuleFollowGlobal
+                : [
+                    torrent.seedRatioLimit > 0 ? t.seedRatioLabel(torrent.seedRatioLimit) : null,
+                    torrent.seedTimeLimitMinutes > 0 ? t.seedTimeValue(torrent.seedTimeLimitMinutes) : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')
+            }
+            tone={torrent.seedingDone ? 'muted' : 'text'}
+          />
         </div>
       </div>
+
+      <SectionTitle>{t.actionsSection}</SectionTitle>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button
+          className="btn-ghost !px-2 !py-1 text-[11px]"
+          data-tip={t.moveDataHint}
+          disabled={torrent.status === 'checking'}
+          onClick={() => void moveTorrent(torrent.infoHash)}
+        >
+          <FolderInput size={12} />
+          {t.moveData}
+        </button>
+        <button
+          className="btn-ghost !px-2 !py-1 text-[11px]"
+          onClick={() => void exportTorrent(torrent.infoHash)}
+        >
+          <Download size={12} />
+          {t.exportTorrent}
+        </button>
+      </div>
+
+      <SectionTitle>{t.seedRuleTitle}</SectionTitle>
+      <SeedingRules torrent={torrent} />
 
       <SectionTitle>{t.generalSection}</SectionTitle>
       <div className="grid grid-cols-2 gap-x-10">
@@ -383,6 +427,72 @@ function Overview({ torrent, details, t, locale }: { torrent: Torrent; details: 
         />
       </div>
       <p className="mt-1 text-[10px] text-[var(--text-faint)]">{t.tagSavedHint}</p>
+    </div>
+  );
+}
+
+/**
+ * Regras de semeadura do torrent: campos com o valor efetivo (próprio ou
+ * herdado) e um botão que grava a escolha. Zero nos dois campos volta a valer
+ * a regra global.
+ */
+function SeedingRules({ torrent }: { torrent: Torrent }) {
+  const t = useT();
+  const setSeedingRules = useAppStore((s) => s.setSeedingRules);
+  const own = torrent.seedRatioLimit > 0 || torrent.seedTimeLimitMinutes > 0;
+  const [ratio, setRatio] = useState(String(torrent.seedRatioLimit));
+  const [minutes, setMinutes] = useState(String(torrent.seedTimeLimitMinutes));
+
+  // Outro torrent (ou uma regra recém-gravada) recarrega os campos.
+  useEffect(() => {
+    setRatio(String(torrent.seedRatioLimit));
+    setMinutes(String(torrent.seedTimeLimitMinutes));
+  }, [torrent.infoHash, torrent.seedRatioLimit, torrent.seedTimeLimitMinutes]);
+
+  const commit = () => {
+    const nextRatio = clampRatio(Number(ratio) || 0);
+    const nextMinutes = Math.max(0, Math.min(525600, Math.round(Number(minutes) || 0)));
+    if (nextRatio === torrent.seedRatioLimit && nextMinutes === torrent.seedTimeLimitMinutes) return;
+    void setSeedingRules(torrent.infoHash, nextRatio, nextMinutes);
+  };
+
+  return (
+    <div className="rounded-field border border-line bg-panel-2/40 px-3 py-2.5">
+      <div className="grid grid-cols-2 gap-3">
+        <label className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+          <span className="truncate">{t.seedRatioLimit}</span>
+          <input
+            type="number"
+            min={0}
+            max={100}
+            step={0.1}
+            value={ratio}
+            onChange={(e) => setRatio(e.target.value)}
+            className="input h-6 w-16 text-right text-[11px] tabular-nums"
+            placeholder={t.seedRuleRatioPlaceholder}
+          />
+        </label>
+        <label className="flex items-center justify-between gap-2 text-[11px] text-[var(--text-muted)]">
+          <span className="truncate">{t.seedTimeLimit}</span>
+          <input
+            type="number"
+            min={0}
+            max={525600}
+            value={minutes}
+            onChange={(e) => setMinutes(e.target.value)}
+            className="input h-6 w-16 text-right text-[11px] tabular-nums"
+            placeholder={t.seedRuleMinutesPlaceholder}
+          />
+        </label>
+      </div>
+      <div className="mt-2 flex items-center gap-2">
+        <span className="flex-1 truncate text-[10px] text-[var(--text-faint)]">
+          {own ? t.seedRuleOwn : t.seedRuleFollowGlobal}
+        </span>
+        <button className="btn-ghost !px-2 !py-1 text-[10.5px]" onClick={commit}>
+          {t.apply}
+        </button>
+      </div>
     </div>
   );
 }
@@ -573,7 +683,7 @@ function DetailsPanelComponent({
   const p = progress;
 
   return (
-    <div className="panel relative flex shrink-0 flex-col overflow-hidden" style={{ height }}>
+    <div data-keeps-selection className="panel relative flex shrink-0 flex-col overflow-hidden" style={{ height }}>
       {/* camada completa */}
       <div
         className="flex min-h-0 flex-1 flex-col"

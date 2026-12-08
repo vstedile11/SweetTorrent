@@ -102,6 +102,12 @@ function NumberInput({
   );
 }
 
+/** Ratio com duas casas (0 = sem limite), igual ao que o motor guarda. */
+export function clampRatio(value: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.min(100, Math.round(value * 100) / 100);
+}
+
 export function SettingsModal() {
   const t = useT();
   const open = useAppStore((s) => s.settingsOpen);
@@ -313,6 +319,27 @@ export function SettingsModal() {
                   <Row label={t.closeToTray} hint={t.closeToTrayHint}>
                     <Toggle checked={draft.closeToTray} onChange={(v) => set('closeToTray', v)} />
                   </Row>
+                  <Sub>{t.completionSection}</Sub>
+                  <Row label={t.notifyOnComplete} hint={t.notifyOnCompleteHint}>
+                    <Toggle
+                      checked={draft.notifyOnComplete}
+                      onChange={(v) => set('notifyOnComplete', v)}
+                    />
+                  </Row>
+                  <Row label={t.onCompleteAction} hint={t.onCompleteActionHint}>
+                    <Select
+                      value={draft.onCompleteAction}
+                      className="h-8 w-[240px] text-[12px]"
+                      options={[
+                        { value: 'none', label: t.onCompleteNone },
+                        { value: 'openFolder', label: t.onCompleteOpenFolder },
+                        { value: 'sleep', label: t.onCompleteSleep },
+                        { value: 'shutdown', label: t.onCompleteShutdown },
+                        { value: 'quit', label: t.onCompleteQuit },
+                      ]}
+                      onChange={(v) => set('onCompleteAction', v as Settings['onCompleteAction'])}
+                    />
+                  </Row>
                 </Group>
               )}
 
@@ -339,6 +366,24 @@ export function SettingsModal() {
                       onChange={(v) => set('maxActiveDownloads', Math.max(0, Math.min(50, v || 0)))}
                       min={0}
                       max={50}
+                    />
+                  </Row>
+                  <Sub>{t.seedingSection}</Sub>
+                  <Row label={t.seedRatioLimit} hint={t.seedLimitHint}>
+                    <NumberInput
+                      value={draft.seedRatioLimit}
+                      onChange={(v) => set('seedRatioLimit', clampRatio(v))}
+                      min={0}
+                      max={100}
+                    />
+                  </Row>
+                  <Row label={t.seedTimeLimit} hint={t.seedLimitHint}>
+                    <NumberInput
+                      value={draft.seedTimeLimitMinutes}
+                      onChange={(v) => set('seedTimeLimitMinutes', Math.max(0, Math.min(525600, Math.round(v) || 0)))}
+                      min={0}
+                      max={525600}
+                      suffix={t.minutesShort}
                     />
                   </Row>
                 </Group>

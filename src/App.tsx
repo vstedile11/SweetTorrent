@@ -261,6 +261,13 @@ export default function App() {
     void checkUpdate();
   }, [checkUpdate]);
 
+  // Bandeja e notificações nativas são desenhadas fora do React: recebem o
+  // idioma atual ao abrir e a cada troca.
+  const language = useAppStore((state) => state.ui.language);
+  useEffect(() => {
+    if (isDesktop()) void engineApi.setLanguage(language);
+  }, [language]);
+
   const [sidebarW, setSidebarW] = useState(() => stored(SIDEBAR_KEY, SIDEBAR_DEFAULT));
   const [detailsH, setDetailsH] = useState(() => stored(DETAILS_KEY, DETAILS_DEFAULT));
 

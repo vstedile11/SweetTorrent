@@ -3,7 +3,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     num::NonZeroU32,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -39,6 +39,25 @@ pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_PEERS_LIMIT: u32 = 500;
 /// Limite superior para downloads simultâneos (a fila serve para não saturar).
 pub const MAX_ACTIVE_DOWNLOADS: u32 = 50;
+
+/// Limite superior para o ratio de semeadura (0 = sem limite).
+pub const MAX_SEED_RATIO: f64 = 100.0;
+/// Limite superior para o tempo de semeadura, em minutos (0 = sem limite).
+pub const MAX_SEED_MINUTES: u32 = 525_600;
+/// Ratio mínimo para o motor confiar na medição de tempo semeando. Antes
+/// disso o ratio é instável (o total de bytes ainda está sendo descoberto) e
+/// dispararia a regra no primeiro segundo de vida de um torrent.
+const SEED_RATIO_MIDPOINT: f64 = 0.5;
+
+/// Sanitiza um limite percentual/numérico de semeadura vindo da interface:
+/// valores negativos ou inválidos viram "sem limite".
+fn clamp_limit(value: f64, max: f64) -> f64 {
+    if !value.is_finite() || value <= 0.0 {
+        0.0
+    } else {
+        value.min(max)
+    }
+}
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -86,6 +105,16 @@ pub struct Settings {
     /// Fechar a janela esconde para a bandeja em vez de encerrar o programa.
     #[serde(default = "default_true")]
     pub close_to_tray: bool,
+    /// Parar de semear ao atingir este ratio (0 = nunca).
+    pub seed_ratio_limit: f64,
+    /// Parar de semear depois deste tempo semeando, em minutos (0 = nunca).
+    pub seed_time_limit_minutes: u32,
+    /// Avisar pelo sistema quando um download terminar.
+    #[serde(default = "default_true")]
+    pub notify_on_complete: bool,
+    /// Ação quando todos os downloads terminarem: "none", "openFolder",
+    /// "sleep", "shutdown" ou "quit".
+    pub on_complete_action: String,
 }
 
 fn default_true() -> bool {
@@ -109,6 +138,10 @@ impl Default for Settings {
             blocklist_path: String::new(),
             max_active_downloads: 0,
             close_to_tray: true,
+            seed_ratio_limit: 0.0,
+            seed_time_limit_minutes: 0,
+            notify_on_complete: true,
+            on_complete_action: "none".to_string(),
         }
     }
 }
@@ -123,6 +156,14 @@ impl Settings {
         }
         if self.max_active_downloads > MAX_ACTIVE_DOWNLOADS {
             self.max_active_downloads = MAX_ACTIVE_DOWNLOADS;
+        }
+        self.seed_ratio_limit = clamp_limit(self.seed_ratio_limit, MAX_SEED_RATIO);
+        self.seed_time_limit_minutes = self.seed_time_limit_minutes.min(MAX_SEED_MINUTES);
+        if !matches!(
+            self.on_complete_action.as_str(),
+            "none" | "openFolder" | "sleep" | "shutdown" | "quit"
+        ) {
+            self.on_complete_action = "none".to_string();
         }
         self
     }
@@ -153,6 +194,187 @@ impl Settings {
     }
 }
 
+/// Move a raiz dos dados para outro disco/pasta. Primeiro tenta um rename
+/// (barato e atômico); se o destino está em outro volume, copia e só então
+/// apaga a origem — na ordem inversa, um erro na cópia perderia os dados.
+async fn move_tree(source: &Path, destination: &Path) -> Result<()> {
+    let target = destination.join(
+        source
+            .file_name()
+            .context("a pasta de origem não tem nome")?,
+    );
+
+    if target.exists() {
+        bail!("já existe uma pasta com esse nome no destino");
+    }
+    tokio::fs::create_dir_all(destination).await?;
+
+    match tokio::fs::rename(source, &target).await {
+        Ok(()) => return Ok(()),
+        // Outro volume: o rename não atravessa discos, então copia.
+        Err(err) if err.raw_os_error() == Some(17) || err.kind() == std::io::ErrorKind::CrossesDevices => {}
+        Err(err) => return Err(err.into()),
+    }
+
+    if source.is_dir() {
+        let from = source.to_path_buf();
+        let to = target.clone();
+        tokio::task::spawn_blocking(move || copy_dir(&from, &to))
+            .await
+            .context("a cópia dos arquivos falhou")??;
+    } else {
+        tokio::fs::copy(source, &target).await?;
+    }
+
+    // Só apaga a origem depois que tudo foi copiado com sucesso.
+    if source.is_dir() {
+        tokio::fs::remove_dir_all(source).await?;
+    } else {
+        tokio::fs::remove_file(source).await?;
+    }
+    Ok(())
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    for item in std::fs::read_dir(from)? {
+        let item = item?;
+        let path = item.path();
+        let dest = to.join(item.file_name());
+        if item.file_type()?.is_dir() {
+            copy_dir(&path, &dest)?;
+        } else {
+            std::fs::copy(&path, &dest)?;
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Semeadura: limites efetivos e contagem de tempo
+// ---------------------------------------------------------------------------
+
+/// Limites de semeadura que valem para um torrent.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SeedLimits {
+    /// Parar ao atingir este ratio (0 = nunca).
+    ratio: f64,
+    /// Parar depois destes minutos semeando (0 = nunca).
+    minutes: u32,
+}
+
+impl SeedLimits {
+    /// A regra do torrent vale quando ele define alguma; senão, a global.
+    fn resolve(settings: &Settings, entry: Option<&StoreEntry>) -> SeedLimits {
+        let own = entry
+            .filter(|value| value.seed_ratio_limit > 0.0 || value.seed_time_limit_minutes > 0)
+            .map(|value| SeedLimits {
+                ratio: value.seed_ratio_limit,
+                minutes: value.seed_time_limit_minutes,
+            });
+        own.unwrap_or(SeedLimits {
+            ratio: settings.seed_ratio_limit,
+            minutes: settings.seed_time_limit_minutes,
+        })
+    }
+}
+
+/// Início (ms) de uma sequência contínua de semeadura, por torrent.
+///
+/// O tempo conta enquanto o torrent está completo e no ar; se os bytes
+/// enviados recuarem (o motor recomeçou e zerou a estatística), o relógio
+/// recomeça — o que já foi contado está salvo em `StoreEntry::seed_minutes`.
+#[derive(Default)]
+pub struct SeedingTracker {
+    streaks: std::collections::HashMap<String, SeedStreak>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct SeedStreak {
+    start_ms: u64,
+    uploaded_at_start: u64,
+}
+
+impl SeedingTracker {
+    /// Marca que o torrent semeou agora: abre ou estende a sequência atual.
+    fn observe(&mut self, hash: &str, uploaded: u64, now: u64) {
+        let streak = self.streaks.entry(hash.to_string()).or_insert(SeedStreak {
+            start_ms: now,
+            uploaded_at_start: uploaded,
+        });
+        if uploaded > streak.uploaded_at_start {
+            *streak = SeedStreak {
+                start_ms: now,
+                uploaded_at_start: uploaded,
+            };
+        }
+    }
+
+    fn forget(&mut self, hash: &str) {
+        self.streaks.remove(hash);
+    }
+
+    fn streak_seconds(&self, hash: &str, now: u64) -> u64 {
+        self.streaks
+            .get(hash)
+            .map(|streak| now.saturating_sub(streak.start_ms) / 1000)
+            .unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    fn backdate(&mut self, hash: &str, since_ms: u64) {
+        if let Some(streak) = self.streaks.get_mut(hash) {
+            streak.start_ms = streak.start_ms.saturating_sub(since_ms);
+        }
+    }
+}
+
+/// Segundos de semeadura acumulados: os já salvo no store mais a sequência atual.
+fn seed_elapsed_seconds(
+    hash: &str,
+    entry: Option<&StoreEntry>,
+    uploaded: u64,
+    ratio: f64,
+    now: u64,
+) -> u64 {
+    let base = entry.map(|value| value.seed_minutes as u64 * 60).unwrap_or(0);
+    // Antes do download terminar (ou com o total ainda desconhecido) o ratio
+    // é ruído: sem esse piso, um torrent recém-adicionado 'semeava' segundos
+    // e batia qualquer limite de tempo.
+    if ratio < SEED_RATIO_MIDPOINT {
+        return base;
+    }
+    base + current_streak_seconds(hash, uploaded, now)
+}
+
+fn current_streak_seconds(hash: &str, uploaded: u64, now: u64) -> u64 {
+    match SEEDING_STREAKS.lock() {
+        Ok(mut tracker) => {
+            tracker.observe(hash, uploaded, now);
+            tracker.streak_seconds(hash, now)
+        }
+        Err(_) => 0,
+    }
+}
+
+/// Registra que o torrent semeou agora (abre ou estende a sequência atual).
+fn observe_seeding(hash: &str, uploaded: u64, now: u64) {
+    if let Ok(mut tracker) = SEEDING_STREAKS.lock() {
+        tracker.observe(hash, uploaded, now);
+    }
+}
+
+/// Esquece a sequência de um torrent que saiu da lista.
+fn forget_seeding(hash: &str) {
+    if let Ok(mut tracker) = SEEDING_STREAKS.lock() {
+        tracker.forget(hash);
+    }
+}
+
+/// Sequência de semeadura de cada torrent, compartilhada com o snapshot (1 s).
+static SEEDING_STREAKS: std::sync::LazyLock<Mutex<SeedingTracker>> =
+    std::sync::LazyLock::new(|| Mutex::new(SeedingTracker::default()));
+
 // ---------------------------------------------------------------------------
 // Persisted SweetTorrent metadata (magnet link, tags, timestamps)
 // ---------------------------------------------------------------------------
@@ -169,6 +391,13 @@ pub struct StoreEntry {
     pub user_paused: bool,
     /// Na fila esperando uma vaga (pausado pelo próprio motor, não pelo usuário).
     pub queued: bool,
+    /// Regras de semeadura só deste torrent; 0 nas duas = segue o global.
+    pub seed_ratio_limit: f64,
+    pub seed_time_limit_minutes: u32,
+    /// Minutos já passados semeando (persistido para sobreviver a reinícios).
+    pub seed_minutes: u32,
+    /// Parado automaticamente por uma regra de semeadura.
+    pub seeding_done: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -310,6 +539,14 @@ pub struct TorrentView {
     pub save_path: String,
     pub tags: Vec<String>,
     pub error: Option<String>,
+    pub seed_ratio_limit: f64,
+    pub seed_time_limit_minutes: u32,
+    /// 0 quando não há regra de tempo ativa.
+    pub seed_time_limit_seconds: u64,
+    /// Segundos já semeados desde que o download terminou.
+    pub seeding_seconds: u64,
+    /// Parado automaticamente por uma regra de semeadura.
+    pub seeding_done: bool,
 }
 
 /// Dados pesados de um torrent (lista de arquivos, trackers e mapa de peças).
@@ -454,6 +691,9 @@ pub struct Engine {
     inner: RwLock<Inner>,
     paths: Paths,
     progress: std::sync::RwLock<ProgressCache>,
+    /// Só existe no app de verdade (os testes abrem o motor sem janela).
+    /// É por aqui que saem notificação e ação de "ao concluir".
+    app: Option<AppHandle>,
 }
 
 /// Lista, em PT-BR, das configurações que estão esperando um reinício do motor.
@@ -605,7 +845,9 @@ impl Engine {
             .path()
             .app_config_dir()
             .context("não foi possível localizar a pasta de configuração")?;
-        Self::open(&config_dir, settings).await
+        let mut engine = Self::open(&config_dir, settings).await?;
+        engine.app = Some(app.clone());
+        Ok(engine)
     }
 
     /// Starts a session using an explicit config directory (also used by tests).
@@ -640,6 +882,7 @@ impl Engine {
             }),
             paths,
             progress: std::sync::RwLock::new(ProgressCache::new()),
+            app: None,
         };
 
         engine.adopt_session_entries().await?;
@@ -703,7 +946,7 @@ impl Engine {
                 if stats.finished && entry.and_then(|e| e.completed_at).is_none() {
                     newly_completed.push(hash);
                 }
-                torrents.push(self.view(handle, entry));
+                torrents.push(self.view(handle, entry, &inner.settings));
             }
 
             (
@@ -715,25 +958,39 @@ impl Engine {
             )
         };
 
+        self.enforce_seed_limits().await.ok();
+
         if !newly_completed.is_empty() {
             let mut inner = self.inner.write().await;
             let now = now_ms();
             let mut changed = false;
+            let mut completed_now = Vec::new();
             for hash in newly_completed {
-                let entry = inner.store.torrents.entry(hash).or_default();
+                let entry = inner.store.torrents.entry(hash.clone()).or_default();
                 if entry.added_at == 0 {
                     entry.added_at = now;
                     changed = true;
                 }
+                // A checagem acontece sob o write lock: dois snapshots
+                // concorrentes (tick + comando) não notificam duas vezes.
                 if entry.completed_at.is_none() {
                     entry.completed_at = Some(now);
                     changed = true;
+                    completed_now.push(hash);
                 }
             }
             if changed {
                 let _ = inner.persist(&self.paths.store).await;
             }
+            if !completed_now.is_empty() {
+                self.after_completion(&completed_now, &torrents, &settings);
+            }
         }
+
+        // Tempo semeando: a cada minuto cheio a sequência em andamento é
+        // transferida para o store. Assim o total sobrevive a reinícios sem
+        // precisar gravar arquivo a cada segundo.
+        self.accrue_seed_minutes(&torrents).await;
 
         torrents.sort_by(|a, b| b.added_at.cmp(&a.added_at));
         let stats = self.global_stats(&torrents, port);
@@ -747,6 +1004,112 @@ impl Engine {
         }
     }
 
+    /// Notifica cada torrent recém-concluído e, quando não sobrar download
+    /// ativo, executa a ação escolhida (abrir pasta, suspender, desligar ou
+    /// fechar o app). Roda fora do snapshot para não atrasar o tick.
+    fn after_completion(
+        &self,
+        completed: &[String],
+        torrents: &[TorrentView],
+        settings: &Settings,
+    ) {
+        let Some(app) = self.app.clone() else {
+            return;
+        };
+        let names: Vec<String> = completed
+            .iter()
+            .filter_map(|hash| {
+                torrents
+                    .iter()
+                    .find(|torrent| &torrent.info_hash == hash)
+                    .map(|torrent| torrent.name.clone())
+            })
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+
+        let notify = settings.notify_on_complete;
+        let action = settings.on_complete_action.clone();
+        let folder = settings.download_dir.clone();
+        // Pausados não contam como download ativo: "tudo terminou" é sobre o
+        // que estava baixando, não sobre o que a pessoa parou de propósito.
+        let all_done = torrents
+            .iter()
+            .all(|torrent| torrent.status != "downloading" && torrent.status != "checking");
+
+        tauri::async_runtime::spawn(async move {
+            if notify {
+                use tauri_plugin_notification::NotificationExt;
+                let title = crate::locale::tr("Download finished", "Download concluído");
+                for name in &names {
+                    if let Err(err) = app
+                        .notification()
+                        .builder()
+                        .title(title)
+                        .body(name.as_str())
+                        .show()
+                    {
+                        tracing::warn!("falha ao notificar conclusão: {err}");
+                    }
+                }
+            }
+
+            if !all_done {
+                return;
+            }
+            match action.as_str() {
+                "openFolder" => {
+                    use tauri_plugin_opener::OpenerExt;
+                    if let Err(err) = app.opener().open_path(folder, None::<&str>) {
+                        tracing::warn!("falha ao abrir a pasta de downloads: {err}");
+                    }
+                }
+                "sleep" => crate::power::sleep(),
+                "shutdown" => crate::power::shutdown(),
+                "quit" => app.exit(0),
+                _ => {}
+            }
+        });
+    }
+
+    /// Passa minutos completos da sequência atual para o store.
+    async fn accrue_seed_minutes(&self, torrents: &[TorrentView]) {
+        let mut due: Vec<(String, u32)> = Vec::new();
+        {
+            let Ok(mut tracker) = SEEDING_STREAKS.lock() else {
+                return;
+            };
+            for torrent in torrents {
+                // Só conta quem ainda está semeando: parado pela regra, o
+                // tempo fica como está (senão os minutos gravados cresceriam
+                // sozinhos a cada leitura).
+                if !torrent.seeding_done && torrent.status == "seeding" && torrent.seeding_seconds / 60 > 0 {
+                    due.push((torrent.info_hash.clone(), (torrent.seeding_seconds / 60) as u32));
+                }
+            }
+            // Consome o que foi contado: um minuto já transferido não volta.
+            for (hash, _) in &due {
+                tracker.forget(hash);
+            }
+        }
+        if due.is_empty() {
+            return;
+        }
+
+        let mut inner = self.inner.write().await;
+        let mut changed = false;
+        for (hash, minutes) in due {
+            let Some(entry) = inner.store.torrents.get_mut(&hash) else {
+                continue;
+            };
+            entry.seed_minutes = entry.seed_minutes.saturating_add(minutes);
+            changed = true;
+        }
+        if changed {
+            let _ = inner.persist(&self.paths.store).await;
+        }
+    }
     fn global_stats(&self, torrents: &[TorrentView], port: u16) -> GlobalStats {
         let mut counts = TorrentCounts::default();
         let mut download_rate = 0;
@@ -788,7 +1151,12 @@ impl Engine {
         }
     }
 
-    fn view(&self, handle: &ManagedTorrentHandle, entry: Option<&StoreEntry>) -> TorrentView {
+    fn view(
+        &self,
+        handle: &ManagedTorrentHandle,
+        entry: Option<&StoreEntry>,
+        settings: &Settings,
+    ) -> TorrentView {
         let stats: TorrentStats = handle.stats();
         let info_hash = handle.info_hash().as_string();
 
@@ -904,6 +1272,21 @@ impl Engine {
             0.0
         };
 
+        let rules = SeedLimits::resolve(settings, entry);
+        // A sequência só existe enquanto o torrent está completo; um torrent
+        // ainda baixando não tem tempo de semeadura para contar.
+        let seeding_seconds = if stats.finished {
+            seed_elapsed_seconds(
+                &info_hash,
+                entry,
+                stats.uploaded_bytes,
+                ratio,
+                now_ms(),
+            )
+        } else {
+            entry.map(|value| value.seed_minutes as u64 * 60).unwrap_or(0)
+        };
+
         TorrentView {
             id: handle.id(),
             info_hash,
@@ -942,6 +1325,11 @@ impl Engine {
             save_path: handle.output_folder().to_string_lossy().into_owned(),
             tags: entry.map(|value| value.tags.clone()).unwrap_or_default(),
             error: stats.error.clone(),
+            seed_ratio_limit: rules.ratio,
+            seed_time_limit_minutes: rules.minutes,
+            seed_time_limit_seconds: rules.minutes as u64 * 60,
+            seeding_seconds,
+            seeding_done: entry.map(|value| value.seeding_done).unwrap_or(false),
         }
     }
 
@@ -1080,6 +1468,241 @@ impl Engine {
         self.inner.read().await.settings.download_dir.clone()
     }
 
+    // -----------------------------------------------------------------------
+    // Mover dados e exportar o .torrent
+    // -----------------------------------------------------------------------
+
+    /// Descobre a raiz dos dados de um torrent no disco. Os arquivos são
+    /// gravados em `output_folder/relative_filename`, então a raiz é a pasta
+    /// de destino mais o primeiro componente do caminho (quando ele é comum a
+    /// todos os arquivos: o nome da pasta do torrent).
+    pub fn data_root(&self, hash: &str) -> Result<PathBuf> {
+        let handle = self.find(hash)?;
+        let output = handle.output_folder().to_path_buf();
+
+        let torrent_root = handle
+            .with_metadata(|meta| {
+                let mut root: Option<PathBuf> = None;
+                for file in &meta.file_infos {
+                    let Some(first) = file.relative_filename.components().next() else {
+                        continue;
+                    };
+                    let first = PathBuf::from(first.as_os_str());
+                    root = Some(match root {
+                        None => first,
+                        Some(prev) if prev == first => prev,
+                        Some(_) => PathBuf::new(),
+                    });
+                }
+                root.filter(|root| !root.as_os_str().is_empty())
+            })
+            .context("os metadados do torrent ainda não chegaram; espere ficar pronto")?;
+
+        if let Some(root) = torrent_root {
+            let inside = output.join(&root);
+            if inside.exists() {
+                return Ok(inside);
+            }
+        }
+        Ok(output)
+    }
+
+    /// Define (ou limpa, com 0) as regras de semeadura de um torrent.
+    pub async fn set_seeding_rules(&self, hash: &str, ratio: f64, minutes: u32) -> Result<()> {
+        let ratio = clamp_limit(ratio, MAX_SEED_RATIO);
+        let minutes = minutes.min(MAX_SEED_MINUTES);
+        let mut inner = self.inner.write().await;
+        if !inner.store.torrents.contains_key(hash) {
+            bail!("torrent não encontrado");
+        }
+        let entry = inner.store.torrents.entry(hash.to_string()).or_default();
+        entry.seed_ratio_limit = ratio;
+        entry.seed_time_limit_minutes = minutes;
+        // Regra nova = a parada anterior (se houve) não vale mais: o torrent
+        // volta para a fila normal se ainda houver limite para cumprir.
+        entry.seeding_done = false;
+        inner.persist(&self.paths.store).await?;
+        drop(inner);
+        self.enforce_seed_limits().await
+    }
+
+    /// Move os dados de um torrent para outra pasta de destino. O librqbit
+    /// não tem API para trocar a pasta com o torrent vivo: arquivamos o
+    /// torrent (mantendo os arquivos), movemos no disco e re-adicionamos com
+    /// a pasta nova. O motor então checa os dados no destino — é o preço de
+    /// não deixar o torrent apontando para o caminho antigo.
+    pub async fn move_torrent(&self, hash: &str, destination: &Path) -> Result<()> {
+        let destination = destination.canonicalize().or_else(|_| {
+            std::fs::create_dir_all(destination)?;
+            destination.canonicalize()
+        })?;
+
+        let source = self.data_root(hash)?;
+        let handle = self.find(hash)?;
+        // O motor grava em `output_folder/...` e não aceita trocar só a pasta
+        // dele; ver quem manda antes de recusar um destino igual.
+        if destination == handle.output_folder() {
+            bail!("os dados já estão nessa pasta");
+        }
+        if !source.exists() {
+            bail!("os dados deste torrent não estão mais na pasta antiga");
+        }
+        let stats = handle.stats();
+        if matches!(stats.state, TorrentStatsState::Initializing { .. }) {
+            bail!("espere a verificação terminar antes de mover os dados");
+        }
+        let was_paused = matches!(stats.state, TorrentStatsState::Paused);
+        let entry = self.entry_clone(&handle).await;
+        // A seleção de arquivos é por índice, então vale igual na pasta nova.
+        let only_files = handle.only_files();
+        let torrent_bytes = self
+            .session_torrent_bytes(hash)
+            .await
+            .context("não achei o .torrent salvo deste torrent; adicione-o de novo")?;
+
+        // Para de escrever antes de mexer nos arquivos.
+        if !was_paused {
+            self.session.pause(&handle).await.ok();
+        }
+        self.session
+            .delete(TorrentIdOrHash::parse(hash)?, false)
+            .await
+            .context("não foi possível preparar o torrent para mover")?;
+        {
+            let mut inner = self.inner.write().await;
+            inner.files.remove(hash);
+        }
+
+        move_tree(&source, &destination).await.with_context(|| {
+            format!(
+                "não foi possível mover os dados de {} para {}",
+                source.display(),
+                destination.display()
+            )
+        })?;
+
+        let options = AddTorrentOptions {
+            output_folder: Some(destination.to_string_lossy().into_owned()),
+            only_files: only_files.clone(),
+            overwrite: true,
+            // Re-adiciona rodando: é o único jeito de o librqbit conferir o
+            // destino. A pausa do usuário é restaurada logo abaixo.
+            paused: false,
+            ..Default::default()
+        };
+        let add = tokio::time::timeout(
+            Duration::from_secs(30),
+            self.session
+                .add_torrent(AddTorrent::from_bytes(torrent_bytes), Some(options)),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("tempo esgotado ao reabrir o torrent na pasta nova"))??;
+
+        let handle = match add {
+            AddTorrentResponse::Added(_, handle)
+            | AddTorrentResponse::AlreadyManaged(_, handle) => handle,
+            AddTorrentResponse::ListOnly(_) => bail!("o motor não reabriu o torrent"),
+        };
+
+        let name_hint = handle.name();
+        let magnet = entry.as_ref().and_then(|entry| entry.magnet.clone());
+        self.register(&handle, magnet.clone(), name_hint).await?;
+
+        if was_paused || entry.as_ref().is_some_and(|entry| entry.user_paused) {
+            self.pause(hash).await?;
+        } else {
+            self.enforce_queue().await.ok();
+        }
+        Ok(())
+    }
+
+    /// Grava o .torrent original (metadados completos) em `path`.
+    pub async fn export_torrent(&self, hash: &str, path: &Path) -> Result<()> {
+        let handle = self.find(hash)?;
+        let bytes = handle
+            .metadata
+            .load()
+            .as_ref()
+            .map(|meta| meta.torrent_bytes.to_vec())
+            .filter(|bytes| !bytes.is_empty())
+            .or(self.session_torrent_bytes(hash).await)
+            .context("os metadados deste torrent ainda não chegaram; espere ficar pronto")?;
+        tokio::fs::write(path, bytes)
+            .await
+            .with_context(|| format!("não foi possível gravar {}", path.display()))
+    }
+
+    /// Para os torrents que bateram o limite de ratio ou de tempo semeando.
+    ///
+    /// Roda a cada snapshot (1 s) e é barato: só age quando a regra é
+    /// cruzada, e então grava o store e pausa o torrent no motor. Diferente
+    /// da fila, aqui a pausa é definitiva até o usuário retomar.
+    pub async fn enforce_seed_limits(&self) -> Result<()> {
+        let handles: Vec<ManagedTorrentHandle> = self
+            .session
+            .with_torrents(|it| it.map(|(_, handle)| handle.clone()).collect());
+        if handles.is_empty() {
+            return Ok(());
+        }
+
+        let now = now_ms();
+        let mut to_pause: Vec<ManagedTorrentHandle> = Vec::new();
+        let mut changed = false;
+        {
+            let mut inner = self.inner.write().await;
+            let settings = inner.settings.clone();
+            for handle in &handles {
+                let info_hash = handle.info_hash().as_string();
+                let stats = handle.stats();
+                if !stats.finished {
+                    continue;
+                }
+                let entry = inner.store.torrents.entry(info_hash.clone()).or_default();
+                if entry.seeding_done || entry.user_paused {
+                    continue;
+                }
+                // Um torrent rodando, parado e inteiro, é um torrent semeando
+                // — mesmo com o motor zerando as estatísticas (pausa/retomada).
+                if !matches!(stats.state, TorrentStatsState::Live) {
+                    continue;
+                }
+                let ratio = if stats.total_bytes > 0 {
+                    stats.uploaded_bytes as f64 / stats.total_bytes as f64
+                } else {
+                    0.0
+                };
+                // Marca a sequência agora mesmo: o tempo de semeadura é o que
+                // a regra mede, e o snapshot do mesmo segundo mostra o valor.
+                observe_seeding(&info_hash, stats.uploaded_bytes, now);
+                let modulo =
+                    seed_elapsed_seconds(&info_hash, Some(entry), stats.uploaded_bytes, ratio, now) / 60;
+                let rules = SeedLimits::resolve(&settings, Some(entry));
+                let hit_ratio = rules.ratio > 0.0 && ratio >= rules.ratio;
+                let hit_time = rules.minutes > 0 && modulo >= rules.minutes as u64;
+                if !hit_ratio && !hit_time {
+                    continue;
+                }
+                entry.seeding_done = true;
+                changed = true;
+                to_pause.push(handle.clone());
+            }
+            if changed {
+                inner.persist(&self.paths.store).await.ok();
+            }
+        }
+
+        for handle in to_pause {
+            if let Err(err) = self.session.pause(&handle).await {
+                tracing::warn!(error = %err, "não foi possível pausar pelo limite de semeadura");
+            } else {
+                tracing::info!(
+                    hash = %handle.info_hash().as_string(),
+                    "semeadura encerrada por limite"
+                );
+            }
+        }
+        Ok(())
+    }
     fn find(&self, hash: &str) -> Result<ManagedTorrentHandle> {
         let id = TorrentIdOrHash::parse(hash).context("info hash inválido")?;
         self.session.get(id).context("torrent não encontrado")
@@ -1145,7 +1768,8 @@ impl Engine {
         let name_hint = handle.name();
         self.register(&handle, Some(magnet), name_hint).await?;
         let entry = self.entry_clone(&handle).await;
-        Ok(self.view(&handle, entry.as_ref()))
+        let settings = self.saved_settings().await;
+        Ok(self.view(&handle, entry.as_ref(), &settings))
     }
 
     pub async fn add_torrent_file(&self, path: &str) -> Result<TorrentView> {
@@ -1182,7 +1806,8 @@ impl Engine {
         let name_hint = handle.name();
         self.register(&handle, None, name_hint).await?;
         let entry = self.entry_clone(&handle).await;
-        Ok(self.view(&handle, entry.as_ref()))
+        let settings = self.saved_settings().await;
+        Ok(self.view(&handle, entry.as_ref(), &settings))
     }
 
     /// Resolve a magnet/file source into (AddTorrent, timeout seconds).
@@ -1294,7 +1919,8 @@ impl Engine {
         self.register(&handle, magnet, name_hint).await?;
         self.enforce_queue().await.ok();
         let entry = self.entry_clone(&handle).await;
-        Ok(self.view(&handle, entry.as_ref()))
+        let settings = self.saved_settings().await;
+        Ok(self.view(&handle, entry.as_ref(), &settings))
     }
 
     /// Aplica configurações que valem sem reiniciar (hoje: o limite da fila).
@@ -1426,11 +2052,78 @@ impl Engine {
             .unpause(&handle)
             .await
             .context("não foi possível retomar o torrent")?;
+        // Retomar à mão é uma decisão do usuário: a regra que parou o torrent
+        // não o para de novo até ele ser reiniciado.
         self.mark_queue(hash, |entry| {
             entry.user_paused = false;
             entry.queued = false;
+            entry.seeding_done = false;
         })
         .await
+    }
+
+    /// Pausa toda a biblioteca (menu da bandeja). Mesma semântica do pause
+    /// individual: a fila não retoma sozinha.
+    pub async fn pause_all(&self) -> Result<()> {
+        let handles: Vec<ManagedTorrentHandle> = self
+            .session
+            .with_torrents(|it| it.map(|(_, handle)| handle.clone()).collect());
+
+        {
+            let mut inner = self.inner.write().await;
+            for handle in &handles {
+                let hash = handle.info_hash().as_string();
+                let entry = inner.store.torrents.entry(hash).or_default();
+                entry.user_paused = true;
+                entry.queued = false;
+            }
+            inner.persist(&self.paths.store).await?;
+        }
+
+        for handle in handles {
+            if handle.is_paused() {
+                continue;
+            }
+            // Pausar durante a verificação aborta o check no librqbit e deixa
+            // o torrent travado; a fila reaplica a pausa quando ele terminar.
+            if matches!(
+                handle.stats().state,
+                TorrentStatsState::Initializing { .. }
+            ) {
+                continue;
+            }
+            if let Err(err) = self.session.pause(&handle).await {
+                tracing::debug!("pausar tudo: {err:#}");
+            }
+        }
+        Ok(())
+    }
+
+    /// Retoma toda a biblioteca, inclusive o que regras de semeadura pararam —
+    /// é uma decisão explícita, como no resume individual.
+    pub async fn resume_all(&self) -> Result<()> {
+        let handles: Vec<ManagedTorrentHandle> = self
+            .session
+            .with_torrents(|it| it.map(|(_, handle)| handle.clone()).collect());
+
+        {
+            let mut inner = self.inner.write().await;
+            for handle in &handles {
+                let hash = handle.info_hash().as_string();
+                let entry = inner.store.torrents.entry(hash).or_default();
+                entry.user_paused = false;
+                entry.queued = false;
+                entry.seeding_done = false;
+            }
+            inner.persist(&self.paths.store).await?;
+        }
+
+        for handle in handles {
+            if handle.is_paused() {
+                let _ = self.session.unpause(&handle).await;
+            }
+        }
+        self.enforce_queue().await
     }
 
     /// Bytes do .torrent que o librqbit mantém para este hash, se existirem.
@@ -1593,6 +2286,7 @@ impl Engine {
             .delete(id, delete_files)
             .await
             .context("não foi possível remover o torrent")?;
+        forget_seeding(hash);
         let mut inner = self.inner.write().await;
         inner.store.torrents.remove(hash);
         inner.files.remove(hash);
@@ -1684,6 +2378,10 @@ mod tests {
             blocklist_path: String::new(),
             max_active_downloads: 0,
             close_to_tray: true,
+            seed_ratio_limit: 0.0,
+            seed_time_limit_minutes: 0,
+            notify_on_complete: true,
+            on_complete_action: "none".to_string(),
         }
     }
 

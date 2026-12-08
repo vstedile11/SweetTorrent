@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { Search, Minus, Square, Copy, X, ArrowDown, ArrowUp, ShieldCheck, Globe, Plug, Power } from 'lucide-react';
+import { Search, Minus, Square, Copy, X, ArrowDown, ArrowUp, Globe, Plug, Power } from 'lucide-react';
+import { ShieldPulse } from './icons/ShieldPulse';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getVersion } from '@tauri-apps/api/app';
 import { useAppStore } from '../store/appStore';
@@ -9,7 +10,8 @@ import type { AppUpdateInfo } from '../lib/engine';
 import { useT } from '../i18n/useT';
 
 const SLOT_ICONS: Record<string, typeof Plug> = {
-  shield: ShieldCheck,
+  // 'shield' é o glifo do IP Guardian: escudo com pulso, não o com check
+  shield: ShieldPulse,
   globe: Globe,
   power: Power,
 };

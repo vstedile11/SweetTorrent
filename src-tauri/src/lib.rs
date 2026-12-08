@@ -1,63 +1,20 @@
 mod commands;
 mod engine;
 mod guardian;
+mod locale;
 mod plugins;
+mod power;
 mod recheck;
 mod sources;
+mod tray;
 
 use std::time::Duration;
 
-use tauri::menu::{Menu, MenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Manager, WindowEvent};
 
 use commands::AppState;
 use engine::Settings;
 use sources::parse_sources;
-
-/// Icone da bandeja: o mesmo .ico do instalador (multi-resolução, o Windows
-/// escolhe a melhor). Se o arquivo sumir, a bandeja simplesmente não aparece.
-fn tray_icon() -> Option<tauri::image::Image<'static>> {
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("icons/icon.ico");
-    let bytes = std::fs::read(path).ok()?;
-    tauri::image::Image::from_bytes(&bytes).ok()
-}
-
-fn build_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
-    let show = MenuItem::with_id(app, "show", "Abrir SweetTorrent", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Sair", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &quit])?;
-
-    let mut builder = TrayIconBuilder::with_id("sweettorrent")
-        .tooltip("SweetTorrent")
-        .menu(&menu)
-        // clique esquerdo abre a janela; o menu fica no direito
-        .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            "show" => show_main_window(app),
-            "quit" => {
-                // saída definitiva: desliga o motor antes de encerrar
-                app.exit(0);
-            }
-            _ => {}
-        })
-        .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                button_state: MouseButtonState::Up,
-                ..
-            } = event
-            {
-                show_main_window(tray.app_handle());
-            }
-        });
-
-    if let Some(icon) = tray_icon() {
-        builder = builder.icon(icon);
-    }
-    builder.build(app)?;
-    Ok(())
-}
 
 /// Entrega o foco à "próxima" janela do Windows (usada depois de esconder a
 /// nossa). Sem janela para receber, o SO simplesmente ignora.
@@ -80,12 +37,22 @@ fn focus_previous_window() {
 #[cfg(not(windows))]
 fn focus_previous_window() {}
 
-fn show_main_window(app: &tauri::AppHandle) {
+pub(crate) fn show_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
+}
+
+/// A interface já pintou o primeiro frame. O fallback de visibilidade só age
+/// se isto nunca tiver acontecido — senão reabriria a janela que o usuário
+/// acabou de mandar para a bandeja.
+static FRONTEND_READY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn mark_frontend_ready(app: &tauri::AppHandle) {
+    FRONTEND_READY.store(true, std::sync::atomic::Ordering::SeqCst);
+    show_main_window(app);
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -101,6 +68,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let handle = app.handle().clone();
             let settings = Settings::load_for(&handle);
@@ -114,7 +82,19 @@ pub fn run() {
             guardian::spawn_watcher(handle.clone());
 
             // A bandeja é o que mantém o motor vivo com a janela fechada.
-            build_tray(&handle)?;
+            tray::build(&handle)?;
+
+            // A janela nasce oculta (sem o branco do WebView2 antes do
+            // primeiro frame). Se a interface não conseguir avisar — erro de
+            // carregamento, por exemplo — ela aparece de qualquer forma:
+            // invisível para sempre seria pior que um flash.
+            let reveal = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(6)).await;
+                if !FRONTEND_READY.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                    show_main_window(&reveal);
+                }
+            });
 
             let init_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
@@ -186,11 +166,16 @@ pub fn run() {
             commands::remove_torrent,
             commands::set_file_selection,
             commands::set_tags,
+            commands::set_seeding_rules,
+            commands::move_torrent,
+            commands::export_torrent,
             commands::save_settings,
             commands::restart_engine,
             commands::apply_live_settings,
             commands::get_app_version,
             commands::check_app_update,
+            commands::set_language,
+            commands::frontend_ready,
             commands::open_external_url,
             commands::get_pending_sources,
             commands::clear_pending_sources,
