@@ -17,8 +17,8 @@ export interface PluginPanel {
   pluginId: string;
   title: string;
   /* definido = popover ancorado (desliza sob o botão que o abriu) em vez de
-     modal central; `right` conta da borda direita da janela */
-  anchor?: { top: number; right: number };
+     modal central; geometria vem da contribuição do plugin (com clamps) */
+  anchor?: { top: number; left: number; width: number; height: number };
   /* chave do botão que abriu — permite toggle ao clicar de novo */
   anchorKey?: string;
 }
@@ -29,7 +29,7 @@ interface Message {
   id?: number;
   method?: string;
   args?: unknown;
-  items?: { id?: unknown; label?: unknown; openPanel?: unknown; slot?: unknown; icon?: unknown; state?: unknown }[];
+  items?: { id?: unknown; label?: unknown; openPanel?: unknown; slot?: unknown; icon?: unknown; state?: unknown; text?: unknown; panel?: unknown }[];
 }
 
 interface Loaded {
@@ -72,6 +72,18 @@ function PluginFrame({ id, html }: { id: string; html: string }) {
  * app, sem IPC do Tauri e sem rede. A identidade do plugin vem do
  * `event.source` da mensagem, nunca de um campo que ele controle.
  */
+/** Geometria do painel que o plugin pede — só números/strings controlados. */
+function sanitizePanel(raw: unknown): { w: number; h: number; align: string } | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const p = raw as { w?: unknown; h?: unknown; align?: unknown };
+  const num = (v: unknown, min: number, max: number) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.min(max, Math.max(min, Math.round(v))) : 0;
+  const w = num(p.w, 280, 560);
+  const h = num(p.h, 240, 760);
+  const align = p.align === 'start' || p.align === 'end' ? p.align : '';
+  return w || h || align ? { w, h, align } : null;
+}
+
 export function PluginHost({
   panel,
   onPanel,
@@ -234,7 +246,9 @@ export function PluginHost({
             slot: item.slot as string,
             icon: typeof item.icon === 'string' ? (item.icon as string).trim().slice(0, 24) : '',
             label: (item.label as string).trim().slice(0, 48),
-            state: item.state === 'active' || item.state === 'alert' ? item.state : '',
+            state: item.state === 'active' || item.state === 'alert' || item.state === 'danger' ? item.state : '',
+            text: typeof item.text === 'string' ? (item.text as string).trim().slice(0, 24) : '',
+            panel: sanitizePanel(item.panel),
           }));
         uis.current.set(pluginId, items);
         uiRef.current([...uis.current.values()].flat());
@@ -318,11 +332,13 @@ export function PluginHost({
             <div
               className={
                 'panel relative z-10 flex flex-col overflow-hidden shadow-modal' +
-                (anchor
-                  ? ' plugin-popover rounded-field h-[min(480px,70vh)] w-[min(440px,92vw)]'
-                  : ' h-[min(620px,80vh)] w-[min(760px,92vw)]')
+                (anchor ? ' plugin-popover rounded-field' : ' h-[min(620px,80vh)] w-[min(760px,92vw)]')
               }
-              style={anchor ? { position: 'fixed', top: anchor.top, right: anchor.right } : undefined}
+              style={
+                anchor
+                  ? { position: 'fixed', top: anchor.top, left: anchor.left, width: anchor.width, height: anchor.height }
+                  : undefined
+              }
             >
               <div className='flex items-center gap-2.5 border-b border-line px-5 py-3'>
                 <div className='flex min-w-0 flex-1 items-center gap-2.5'>

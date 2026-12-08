@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Search, Minus, Square, Copy, X, ArrowDown, ArrowUp, ShieldCheck, Globe, Plug } from 'lucide-react';
+import { Search, Minus, Square, Copy, X, ArrowDown, ArrowUp, ShieldCheck, Globe, Plug, Power } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getVersion } from '@tauri-apps/api/app';
 import { useAppStore } from '../store/appStore';
@@ -11,6 +11,7 @@ import { useT } from '../i18n/useT';
 const SLOT_ICONS: Record<string, typeof Plug> = {
   shield: ShieldCheck,
   globe: Globe,
+  power: Power,
 };
 
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -332,17 +333,24 @@ function SearchPillBar({
       {uiActions.map((contrib) => {
         const Icon = SLOT_ICONS[contrib.icon] ?? Plug;
         const tone =
-          contrib.state === 'active' ? ' ui-slot-on' : contrib.state === 'alert' ? ' ui-slot-alert' : '';
+          contrib.state === 'active'
+            ? ' ui-slot-on'
+            : contrib.state === 'alert'
+              ? ' ui-slot-alert'
+              : contrib.state === 'danger'
+                ? ' ui-slot-danger'
+                : '';
         return (
           <button
             key={contrib.pluginId + ':' + contrib.id}
-            className={`btn-icon ui-slot-btn${tone}`}
+            className={`btn-icon ui-slot-btn${tone}${contrib.text ? ' ui-slot-wide' : ''}`}
             data-plugin-ui={contrib.pluginId + ':' + contrib.id}
             data-tip={contrib.label}
             aria-label={contrib.label}
             onClick={(event) => onUiAction?.(contrib, event.currentTarget.getBoundingClientRect())}
           >
             <Icon size={15} />
+            {contrib.text ? <span className='text-[11px] font-semibold tabular-nums'>{contrib.text}</span> : null}
           </button>
         );
       })}

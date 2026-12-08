@@ -36,8 +36,13 @@ export interface PluginUiContribution {
   slot: string;
   icon: string;
   label: string;
-  /** como o botão se destaca: '' | 'active' (azul) | 'alert' (coral) */
+  /** como o botão se destaca: '' | 'active' (azul) | 'alert' (âmbar) | 'danger' (vermelho) */
   state: string;
+  /** texto curto ao lado do ícone (ex.: 'Off', 'Strict'); vazio = só o ícone */
+  text: string;
+  /** geometria do painel ancorado que abre do botão — o plugin decide:
+   *  w/h em px (0 = padrão do app), align: '' (centro) | 'start' | 'end' */
+  panel: { w: number; h: number; align: string } | null;
 }
 
 export interface PluginTorrent {

@@ -158,9 +158,16 @@ sweet.ui.set([
 ```
 
 - `slot`: `list-toolbar` ou `search-toolbar`. Slots desconhecidos são ignorados.
-- `icon`: `book`, `chart`, `clock`, `globe`, `shield`, `sparkles`, `star`, `tag` (senão, um plug).
-- `state`: `''` (apagado), `'active'` (brilho azul) ou `'alert'` (brilho âmbar) — chame `ui.set`
+- `icon`: `book`, `chart`, `clock`, `globe`, `power`, `shield`, `sparkles`, `star`, `tag` (senão, um plug).
+- `state`: `''` (apagado), `'active'` (brilho azul), `'alert'` (âmbar) ou `'danger'` (vermelho vivo) — chame `ui.set`
   de novo para mudar; o app reflete na hora.
+- `text`: até 24 caracteres ao lado do ícone — o botão quadrado vira **retângulo**
+  (ex.: `'Off'`, `'Strict'`, `'Alert'`); vazio = só o ícone.
+- `panel` (opcional): geometria do popover que abre do botão — `{ w, h, align }`:
+  `w` 280–560 px, `h` 240–760 px (0 = padrão do app), `align` `'start'` | `'center'`
+  (padrão) | `'end'` — com `'end'` a borda direita do painel encosta no botão, e o
+  **X fica logo abaixo do ícone** que o abriu. Valores fora dos limites são cortados
+  pelo host, não rejeitados.
 - `id`: chave do botão (≤ 64); `label`: tooltip (≤ 48). Máx. 8 botões por plugin.
 
 O botão abre o mesmo painel de `sweet` (o iframe do plugin), então use

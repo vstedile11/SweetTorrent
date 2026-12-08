@@ -216,6 +216,19 @@ export default function App() {
   // botão de plugin na barra da lista: clique abre o popover logo abaixo; clicar
   // de novo no mesmo botão fecha (toggle pela chave do botão).
   const onPluginUi = useCallback((contrib: PluginUiContribution, rect: DOMRect) => {
+    // geometria pedida pelo plugin (clampada pelo host) decide tamanho e
+    // alinhamento do popover: 'start' = borda esquerda no botão, 'end' =
+    // borda direita no botão (deixa o X logo abaixo dele), padrão = centro
+    const geo = contrib.panel;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const width = Math.min(geo?.w || 440, vw * 0.92);
+    const top = rect.bottom + 8;
+    const align = geo?.align || '';
+    const rawLeft =
+      align === 'start' ? rect.left : align === 'end' ? rect.right - width : rect.left + rect.width / 2 - width / 2;
+    const left = Math.min(Math.max(8, rawLeft), Math.max(8, vw - width - 8));
+    const height = Math.min(geo?.h || 640, vh - top - 8);
     setPluginPanel((current) => {
       const key = contrib.pluginId + ':' + contrib.id;
       if (current?.anchorKey === key) return null;
@@ -223,7 +236,7 @@ export default function App() {
         pluginId: contrib.pluginId,
         title: contrib.label,
         anchorKey: key,
-        anchor: { top: rect.bottom + 8, right: window.innerWidth - rect.right },
+        anchor: { top, left, width, height },
       };
     });
   }, []);

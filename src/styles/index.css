@@ -350,16 +350,16 @@ html[data-window-hidden='true'] .cloud-img {
   }
 }
 
-/* popover de plugin ancorado no botão: desliza na diagonal para baixo, a
-   partir do canto superior direito (onde fica o botão que o abriu) */
+/* popover de plugin ancorado no botão: desce do centro dele com fade —
+   o botão fica na horizontal centralizada do painel */
 @keyframes popover-in {
   from {
     opacity: 0;
-    transform: translate(-14px, -12px);
+    transform: translateY(-8px) scale(0.985);
   }
   to {
     opacity: 1;
-    transform: translate(0, 0);
+    transform: translate(0, 0) scale(1);
   }
 }
 /* menu do Select customizado: nasce do canto ancorado no botão (embaixo ou
@@ -384,7 +384,7 @@ html[data-window-hidden='true'] .cloud-img {
 }
 .plugin-popover {
   animation: popover-in 170ms cubic-bezier(0.22, 0.8, 0.32, 1) backwards;
-  transform-origin: top right;
+  transform-origin: top center;
 }
 @media (prefers-reduced-motion: reduce) {
   .plugin-popover {
@@ -413,11 +413,31 @@ html[data-window-hidden='true'] .cloud-img {
   color: #a8d0ff;
 }
 .ui-slot-alert {
-  color: #fbbf7d;
-  background: rgba(251, 146, 60, 0.12);
+  color: #a5b4fc;
+  background: rgba(129, 140, 248, 0.13);
   box-shadow:
-    0 0 12px -2px rgba(251, 146, 60, 0.55),
-    inset 0 0 8px -3px rgba(251, 146, 60, 0.5);
+    0 0 12px -2px rgba(129, 140, 248, 0.55),
+    inset 0 0 8px -3px rgba(129, 140, 248, 0.5);
+}
+.ui-slot-alert:hover {
+  color: #c3ccfd;
+}
+/* 'danger': vermelho vivo — o IP Guardian usa para túnel caído em modo Estrito */
+.ui-slot-danger {
+  color: #f87171;
+  background: rgba(239, 68, 68, 0.14);
+  box-shadow:
+    0 0 12px -2px rgba(239, 68, 68, 0.6),
+    inset 0 0 8px -3px rgba(239, 68, 68, 0.55);
+}
+.ui-slot-danger:hover {
+  color: #fca5a5;
+}
+/* contribuição com texto: o botão quadrado vira retângulo */
+.ui-slot-wide {
+  width: auto;
+  padding: 0 11px;
+  gap: 7px;
 }
 
 /* ====== Cards de plugins: hover com borda gradiente, glow e lift ====== */

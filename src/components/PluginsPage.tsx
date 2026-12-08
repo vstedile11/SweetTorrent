@@ -65,7 +65,10 @@ export const PluginsPage = memo(function PluginsPage() {
 
   useEffect(() => {
     void load();
-    void loadStore();
+    // abrir a página sempre consulta a loja: update de plugin tem que aparecer
+    // sem precisar de ↻ ou de reinício (o cache de 10 min segue para as
+    // chamadas de fundo, feitas depois de instalar/remover)
+    void loadStore(true);
   }, [load, loadStore]);
 
   const run = useCallback(
