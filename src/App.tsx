@@ -233,22 +233,17 @@ export default function App() {
   }, [view]);
 
   const [appUpdate, setAppUpdate] = useState<AppUpdateInfo | null>(null);
-  useEffect(() => {
+  const checkUpdate = useCallback(async () => {
     if (!isDesktop()) return;
-    let cancelled = false;
-    engineApi
-      .checkAppUpdate()
-      .then((info) => {
-        if (cancelled) return;
-        setAppUpdate(info);
-      })
-      .catch((err) => {
-        console.warn('Failed to check app update:', err);
-      });
-    return () => {
-      cancelled = true;
-    };
+    try {
+      setAppUpdate(await engineApi.checkAppUpdate());
+    } catch (err) {
+      console.warn('Failed to check app update:', err);
+    }
   }, []);
+  useEffect(() => {
+    void checkUpdate();
+  }, [checkUpdate]);
 
   const [sidebarW, setSidebarW] = useState(() => stored(SIDEBAR_KEY, SIDEBAR_DEFAULT));
   const [detailsH, setDetailsH] = useState(() => stored(DETAILS_KEY, DETAILS_DEFAULT));
@@ -440,6 +435,7 @@ export default function App() {
         uiActions={searchToolbarUi}
         onUiAction={onPluginUi}
         appUpdate={appUpdate}
+        onCheckAppUpdate={checkUpdate}
         onOpenAppUpdate={() => {
           void engineApi.installAppUpdate().catch((e) => {
             console.error('Falha ao instalar atualização:', e);

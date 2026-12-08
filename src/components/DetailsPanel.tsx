@@ -623,7 +623,14 @@ function DetailsPanelComponent({
           </button>
         </div>
 
-        <div className="min-h-0 flex-1 overflow-auto p-4">
+        {/* aba de velocidade: sem rolagem — o gráfico preenche a altura que o
+            painel tiver (é redimensionável), então ele nunca fica cortado */}
+        <div
+          className={
+            'flex min-h-0 flex-1 flex-col p-4 ' +
+            (tab === 'speed' && selected ? 'overflow-hidden' : 'overflow-auto')
+          }
+        >
           {!selected ? (
             <EmptyList text={t.selectTorrentHint} />
           ) : tab === 'overview' ? (

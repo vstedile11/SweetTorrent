@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Search, Minus, Square, Copy, X, ArrowDown, ArrowUp, ShieldCheck, Globe, Plug } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { getVersion } from '@tauri-apps/api/app';
 import { useAppStore } from '../store/appStore';
 import { formatSpeed } from '../lib/format';
 import type { PluginUiContribution } from '../lib/plugins';
@@ -410,13 +411,32 @@ export function TopBar({
   onUiAction,
   appUpdate,
   onOpenAppUpdate,
+  onCheckAppUpdate,
 }: {
   uiActions?: PluginUiContribution[];
   onUiAction?: (contrib: PluginUiContribution, rect: DOMRect) => void;
   appUpdate?: AppUpdateInfo | null;
   onOpenAppUpdate?: () => void;
+  onCheckAppUpdate?: () => Promise<void>;
 }) {
   const t = useT();
+  // versão real do app (tauri.conf.json — a mesma que o updater compara)
+  const [version, setVersion] = useState('');
+  const [checking, setChecking] = useState(false);
+  useEffect(() => {
+    if (!isTauri) return;
+    void getVersion()
+      .then((v: string) => setVersion(`v${v}`))
+      .catch(() => {
+        /* sem versão: melhor nada que número errado */
+      });
+  }, []);
+  const hasUpdate = !!appUpdate?.update_available;
+  const badgeTip = hasUpdate
+    ? t.updateAvailableTitle(appUpdate.latest_version, appUpdate.current_version)
+    : version
+      ? `${t.upToDate} — ${t.clickToRecheck}`
+      : undefined;
   return (
     <header
       data-tauri-drag-region
@@ -427,6 +447,34 @@ export function TopBar({
         <span data-tauri-drag-region className="text-[14px] font-semibold tracking-tight text-white">
           SweetTorrent
         </span>
+        {/* badge de versão interativo: normal = pílula discreta com re-check;
+            update disponível = pílula roxa que instala ao clique */}
+        {version || hasUpdate ? (
+          <button
+            type='button'
+            data-tip={badgeTip}
+            aria-label={badgeTip}
+            disabled={checking}
+            onClick={() => {
+              if (hasUpdate && onOpenAppUpdate) {
+                onOpenAppUpdate();
+                return;
+              }
+              if (!onCheckAppUpdate) return;
+              setChecking(true);
+              void onCheckAppUpdate().finally(() => setChecking(false));
+            }}
+            className={
+              'h-[18px] shrink-0 rounded-full px-2 text-[9.5px] font-medium tabular-nums tracking-wide transition-all duration-150 focus:outline-none ' +
+              (hasUpdate
+                ? 'bg-accent-strong text-white hover:brightness-110'
+                : 'bg-[#1F1F27] text-[#79839a] hover:bg-[#272730] hover:text-[var(--text-muted)]') +
+              (checking ? ' opacity-60' : '')
+            }
+          >
+            {hasUpdate ? t.updateAvailablePill(appUpdate.latest_version) : version}
+          </button>
+        ) : null}
       </div>
 
       {/* barra de busca + pílula, centralizada na janela */}
@@ -437,14 +485,6 @@ export function TopBar({
       </div>
 
       <div className="ml-auto flex items-center gap-2">
-        {appUpdate?.update_available && (
-          <button
-            type="button"
-            onClick={onOpenAppUpdate}
-            className="h-7 rounded-md bg-[#2b7fff] px-2.5 text-[11px] font-semibold tracking-wide text-white shadow-sm transition-colors hover:bg-[#4b8fff] focus:outline-none focus:ring-2 focus:ring-[#2b7fff]/40"
-            title={t.updateAvailableTitle(appUpdate.latest_version, appUpdate.current_version)}
-          >{t.updateButton}</button>
-        )}
         {isTauri && <WindowControls />}
       </div>
     </header>

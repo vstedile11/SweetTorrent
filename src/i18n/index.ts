@@ -29,6 +29,9 @@ const en = {
   updateButton: 'UPDATE',
   updateAvailableTitle: (latest: string, current: string) =>
     `Update to ${latest} (current: ${current}) — click to install`,
+  updateAvailablePill: (latest: string) => `v${latest} available`,
+  upToDate: 'You are on the latest version',
+  clickToRecheck: 'click to check again',
   updateInstallFailed: 'Failed to install update.',
   closeNotice: 'Close notice',
   minimize: 'Minimize',
@@ -357,6 +360,9 @@ const ptBR: typeof en = {
   updateButton: 'ATUALIZAR',
   updateAvailableTitle: (latest: string, current: string) =>
     `Atualizar para ${latest} (atual: ${current}) — clique para instalar`,
+  updateAvailablePill: (latest: string) => `v${latest} disponível`,
+  upToDate: 'Você está na versão mais recente',
+  clickToRecheck: 'clique para verificar de novo',
   updateInstallFailed: 'Falha ao instalar atualização.',
   closeNotice: 'Fechar aviso',
   minimize: 'Minimizar',

@@ -14,6 +14,7 @@ import {
 import { useAppStore, defaultSettings, defaultUi, type UiSettings } from '../store/appStore';
 import { useT } from '../i18n/useT';
 import { LOCALE_OPTIONS, type Locale } from '../i18n';
+import { Select } from './Select';
 import type { Settings } from '../lib/types';
 
 type CatId = 'behavior' | 'downloads' | 'connection' | 'speed' | 'bittorrent';
@@ -236,17 +237,13 @@ export function SettingsModal() {
                 <Group>
                   <Sub>{t.language}</Sub>
                   <Row label={t.language} hint={t.languageHint}>
-                    <select
+                    <Select
                       value={draftUi.language}
-                      onChange={(e) => setDraftUi((u) => ({ ...u, language: e.target.value as Locale }))}
-                      className="input h-8 w-[180px] text-[12px]"
-                    >
-                      {LOCALE_OPTIONS.map((opt) => (
-                        <option key={opt.value} value={opt.value}>
-                          {opt.label}
-                        </option>
-                      ))}
-                    </select>
+                      options={LOCALE_OPTIONS}
+                      onChange={(v) => setDraftUi((u) => ({ ...u, language: v as Locale }))}
+                      className='h-8 w-[180px] text-[12px]'
+                      ariaLabel={t.language}
+                    />
                   </Row>
                   <Sub>{t.listSection}</Sub>
                   <Row label={t.alternatingRows} hint={t.alternatingRowsHint}>
