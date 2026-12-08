@@ -289,9 +289,9 @@ async fn tick(app: &AppHandle) {
 
     if lost || changed_ip {
         let text = if changed_ip {
-            format!("IP do túnel mudou ({} → {})", was_ip.unwrap_or_default(), ip_text.clone().unwrap_or_default())
+            format!("tunnel IP changed ({} → {})", was_ip.unwrap_or_default(), ip_text.clone().unwrap_or_default())
         } else {
-            format!("túnel {} desconectado", cfg.device)
+            format!("tunnel {} disconnected", cfg.device)
         };
         push_event(text.clone(), "warn");
         if cfg.mode == GuardianMode::Strict {
@@ -333,12 +333,12 @@ async fn tick(app: &AppHandle) {
         };
         // push_event pega RUNTIME de novo: nunca chame segurando o guard.
         if paused_something {
-            push_event("túnel fora do ar na ativação — tráfego pausado".to_string(), "warn");
+            push_event("tunnel down at activation — traffic paused".to_string(), "warn");
         }
     }
 
     if regained {
-        push_event(format!("túnel {} de volta", cfg.device), "ok");
+        push_event(format!("tunnel {} back up", cfg.device), "ok");
         let _ = app.state::<AppState>().restart_engine(app).await;
         if !paused.is_empty() {
             resume_all(app, &paused).await;
