@@ -239,8 +239,9 @@ export default function App() {
       setAppUpdate(await engineApi.checkAppUpdate());
     } catch (err) {
       console.warn('Failed to check app update:', err);
+      setError(`Update check: ${String(err)}`);
     }
-  }, []);
+  }, [setError]);
   useEffect(() => {
     void checkUpdate();
   }, [checkUpdate]);

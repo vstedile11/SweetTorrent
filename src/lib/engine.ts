@@ -69,7 +69,7 @@ export const engineApi = {
       };
     } catch (e) {
       console.warn('Falha ao verificar atualização (updater):', e);
-      return null;
+      throw e;
     }
   },
   installAppUpdate: async () => {
