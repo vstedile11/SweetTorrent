@@ -10,7 +10,7 @@ O motor é um **fork local do [librqbit](https://github.com/ikatson/rqbit) 9.1.0
 [`README.sweettorrent.md`](src-tauri/vendor/librqbit/README.sweettorrent.md).
 
 
-## O que tem
+## Diferencial
 
 - **Biblioteca** com barra de progresso, velocidade por torrent, ratio, tags,
   busca e ordenação; painel de detalhes com arquivos, trackers e mapa de peças.
