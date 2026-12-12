@@ -48,7 +48,7 @@ pub fn update_hash_from_file<Sha1: ISha1>(
     Ok(())
 }
 
-pub(crate) struct FileOps<'a> {
+pub struct FileOps<'a> {
     torrent: &'a ValidatedTorrentMetaV1Info<ByteBufOwned>,
     files: &'a dyn TorrentStorage,
     file_infos: &'a FileInfos,
@@ -259,7 +259,6 @@ impl<'a> FileOps<'a> {
             }
         }
     }
-
     pub fn read_chunk(
         &self,
         who_sent: PeerHandle,
@@ -318,13 +317,20 @@ impl<'a> FileOps<'a> {
 
         for (file_idx, file_info) in self.file_infos.iter().enumerate() {
             let file_len = file_info.len;
-            if absolute_offset > file_len {
+            // `>=` e não `>`: um chunk que começa exatamente no fim do arquivo
+            // pertence ao arquivo seguinte. Com `>`, o começo do chunk caía no
+            // arquivo errado e gravava `to_write = 0` bytes; só não perdia dado
+            // porque o laço insistia com o mesmo começo no arquivo seguinte.
+            if absolute_offset >= file_len {
                 absolute_offset -= file_len;
                 continue;
             }
 
             let remaining_len = file_len - absolute_offset;
-            let to_write = std::cmp::min(data.len() as u64, remaining_len).try_into()?;
+            let to_write: usize = std::cmp::min(data.len() as u64, remaining_len).try_into()?;
+            if to_write == 0 {
+                break;
+            }
 
             trace!(
                 "piece={}, chunk={:?}, handle={}, begin={}, file={}, writing {} bytes at {}",
@@ -356,6 +362,16 @@ impl<'a> FileOps<'a> {
             }
 
             absolute_offset = 0;
+        }
+
+        if !data.is_empty() {
+            // Os metadados dizem que o chunk cabe nos arquivos. Se sobrou
+            // dado, gravar só parte da peça deixaria o resto perdido e o
+            // hash nunca fecharia: melhor falhar aqui e refazer o chunk.
+            anyhow::bail!(
+                "write_chunk(): {} bytes left after the last file",
+                data.len()
+            );
         }
 
         Ok(())

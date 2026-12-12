@@ -12,6 +12,7 @@ Coordinates piece download state by wrapping `ChunkTracker` and `inflight_pieces
 pub struct PieceTracker {
     chunks: ChunkTracker,
     inflight: HashMap<ValidPieceIndex, InflightPiece>,
+    ordering: PieceOrdering,   // SweetTorrent fork: Fifo | RarestFirst
 }
 
 pub struct InflightPiece {
@@ -228,3 +229,27 @@ Care must be taken when modifying state transition logic to maintain this orderi
 3. **Try steal (3x threshold)** - Moderately slow peers as fallback
 
 This balances fairness with efficiency - we prefer reserving new pieces but will steal from slow peers to avoid bottlenecks.
+
+### Reserve Ordering (SweetTorrent fork)
+
+Phase 2 picks the piece to reserve according to `PieceTracker::ordering`, which
+the caller sets per request through `AcquireRequest::ordering`:
+
+- `PieceOrdering::Fifo` — first queued piece the peer has
+  (`ChunkTracker::first_queued_piece`, stops at the first accept, no `Vec`).
+- `PieceOrdering::RarestFirst` — among the first `RAREST_CANDIDATES` (64)
+  queued pieces, the one advertised by the fewest peers
+  (`ChunkTracker::rarest_queued_pieces`). Rarity comes from
+  `AcquireRequest::piece_rarity`, supplied by `TorrentStateLive` as the number
+  of connected peers announcing the piece.
+
+`acquire_next_piece` uses `RarestFirst` only while the torrent has at most
+`RAREST_PEERS` (16) peers: that is when peers would otherwise all grab the same
+"popular" piece and rare pieces would be left without an owner until late. With
+more peers the pass stays FIFO so the O(queue) rarity scan is not repeated for
+every one of them.
+
+The steal phases (1 and 3) ignore `ordering`; `can_steal` is applied as a
+filter when picking the victim, so a piece that is currently being written does
+not abort the whole steal attempt.
+

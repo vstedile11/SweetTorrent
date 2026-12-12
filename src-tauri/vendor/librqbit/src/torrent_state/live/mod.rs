@@ -765,30 +765,28 @@ impl TorrentStateLive {
         }
     }
 
-    /// Conta, peça a peça, quantos peers conectados anunciaram tê-la, agregado em
-    /// `columns` colunas proporcionais ao total de peças. Somente leitura: os
+    /// Conta, peça a peça, quantos peers conectados anunciaram tê-la e soma
+    /// isso em `ranks` (um contador por peça, na ordem do torrent).
+    ///
+    /// O valor fica saturado em `u8::MAX`; a diferença entre "vários peers"
+    /// e "um peer" já basta para separar comum de raro. Somente leitura: os
     /// bitfields dos peers não são alterados.
-    pub fn peer_piece_counts(&self, columns: usize, total_pieces: usize) -> Vec<u32> {
-        let cols = columns.max(1);
-        let mut sums = vec![0u32; cols];
-        if total_pieces == 0 {
-            return sums;
+    pub fn peer_piece_ranks(&self, ranks: &mut [u8]) {
+        if ranks.is_empty() {
+            return;
         }
         for e in self.peers.states.iter() {
             let Some(live) = e.value().get_live() else {
                 continue;
             };
             let bf = &live.bitfield[..];
-            let len = bf.len().min(total_pieces);
-            for (col, sum) in sums.iter_mut().enumerate() {
-                let start = col * total_pieces / cols;
-                let end = ((col + 1) * total_pieces / cols).min(len);
-                if start < end {
-                    *sum += bf[start..end].count_ones() as u32;
+            let len = bf.len().min(ranks.len());
+            for (slot, has) in ranks[..len].iter_mut().zip(bf[..len].iter()) {
+                if *has && *slot < u8::MAX {
+                    *slot += 1;
                 }
             }
         }
-        sums
     }
 
     pub async fn wait_until_completed(&self) {
@@ -822,6 +820,16 @@ impl TorrentStateLive {
         })
     }
 
+    /// Erro que impede o torrent de continuar (ex.: `check_piece` não conseguiu
+    /// ler o que acabou de ser gravado). Avisa quem gerencia o torrent para ele
+    /// sair do estado "baixando" em vez de ficar parado.
+    ///
+    /// Falhar ao *gravar* um chunk não passa por aqui: isso é erro do trabalho
+    /// daquela peça, que volta para a fila (ver `write_to_disk`).
+    ///
+    /// Fica sem uso hoje (a gravação não é mais fatal); é o caminho de erro
+    /// que qualquer novo ponto fatal deve usar.
+    #[allow(dead_code)]
     fn on_fatal_error(&self, e: anyhow::Error) -> anyhow::Result<()> {
         let mut g = self.lock_write("fatal_error");
         let tx = g
@@ -1455,6 +1463,26 @@ impl PeerHandler {
             return Ok(None);
         }
 
+        // Quem chegou primeiro busca o que é raro; as conexões seguintes seguem
+        // a fila. Assim um enxame grande não repete o passe O(fila) em cada
+        // peer, e a peça rara não fica sem quem a busque.
+        let (ranks, rarity_peers) = {
+            let g = self.state.lock_read("piece_rarity");
+            let total_pieces = g
+                .get_chunks()
+                .ok()
+                .map(|chunks| chunks.get_lengths().total_pieces() as usize)
+                .unwrap_or(0);
+            let mut ranks = vec![0u8; total_pieces];
+            let stats = self.state.peers.stats();
+            let connected = (stats.queued + stats.connecting + stats.live) as usize;
+            let rarity_peers = !ranks.is_empty() && connected <= crate::piece_tracker::RAREST_PEERS;
+            if rarity_peers {
+                self.state.peer_piece_ranks(&mut ranks);
+            }
+            (ranks, rarity_peers)
+        };
+
         // Steal info to process after releasing the peer lock
         let mut steal_info: Option<(SocketAddr, ValidPieceIndex)> = None;
 
@@ -1472,10 +1500,22 @@ impl PeerHandler {
                     ..
                 } = &mut **g;
                 let pieces = pieces.as_mut().ok_or(Error::ChunkTrackerEmpty)?;
+                pieces.ordering = if rarity_peers {
+                    crate::piece_tracker::PieceOrdering::RarestFirst
+                } else {
+                    crate::piece_tracker::PieceOrdering::Fifo
+                };
+                // A peça de cada stream e a seguinte, sem repetição: é o que o
+                // leitor precisa para destravar. O resto da janela entra pela
+                // fila normal; sem stream a lista é vazia e nada muda.
+                let priority = self
+                    .state
+                    .streams
+                    .iter_next_pieces_head(&self.state.lengths);
                 let result = pieces.acquire_piece(AcquireRequest {
                     peer: self.addr,
                     peer_avg_time: self.counters.average_piece_download_time(),
-                    priority_pieces: self.state.streams.iter_next_pieces(&self.state.lengths),
+                    priority_pieces: priority.into_iter(),
                     file_priorities,
                     file_infos: &self.state.metadata.file_infos,
                     peer_has_piece: |p| bf.get(p.get() as usize).map(|v| *v) == Some(true),
@@ -1484,6 +1524,7 @@ impl PeerHandler {
                             .try_write()
                             .is_some()
                     },
+                    piece_rarity: |p| ranks.get(p.get_usize()).copied().unwrap_or(0),
                 });
 
                 match result {
@@ -1905,16 +1946,21 @@ impl PeerHandler {
             // the write is finished.
             //
 
+            let mut had_disk_error = false;
             if !cfg!(feature = "_disable_disk_write_net_benchmark") {
                 match state.file_ops().write_chunk(addr, piece, chunk_info) {
                     Ok(()) => {}
-                    Err(e) => {
-                        error!(
+                    Err(e) => {                        error!(
                             id = state.shared.id,
                             info_hash = ?state.shared.info_hash,
-                            "FATAL: error writing chunk to disk: {e:#}"
+                            "error writing chunk to disk: {e:#}"
                         );
-                        return state.on_fatal_error(e);
+                        // Gravar pode falhar por algo passageiro (antivírus
+                        // segurando o arquivo, disco momentaneamente cheio).
+                        // O chunk não conta como baixado e a peça volta para a
+                        // fila. Antes disso o torrent inteiro ia para erro e a
+                        // barra ficava travada até reiniciar o app.
+                        had_disk_error = true;
                     }
                 };
             }
@@ -1948,6 +1994,13 @@ impl PeerHandler {
             // We don't care about per piece lock anymore, as it's removed from inflight pieces.
             // It shouldn't impact perf anyway, but dropping just in case.
             drop(ppl_guard);
+
+            if had_disk_error {
+                // A peça volta para a fila: nenhum chunk foi marcado como
+                // baixado e o que já foi gravado será reescrito. O torrent
+                // continua vivo, o próximo pedido desta peça tenta de novo.
+                return Ok(());
+            }
 
             let full_piece_download_time = match full_piece_download_time {
                 Some(t) => t,
@@ -2011,7 +2064,9 @@ impl PeerHandler {
                         .lock_write("mark_piece_broken")
                         .get_pieces_mut()?
                         .mark_piece_hash_failed(chunk_info.piece_index);
-                    state.new_pieces_notify.notify_waiters();
+                    // Ninguém acorda aqui: a peça não foi baixada, o stream que
+                    // espera por ela continua no `Pending`. Antes, quem lia o
+                    // arquivo era acordado com dados inválidos em disco.
                     anyhow::bail!("i am probably a bogus peer. dying.")
                 }
             };

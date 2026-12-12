@@ -210,6 +210,33 @@ impl ChunkTracker {
         &mut *self.have
     }
 
+    /// Bytes já gravados de cada peça que ainda não foi verificada (peças que
+    /// já temos aparecem como zero: o tamanho delas já está em "have"). Usado
+    /// para desenhar o quanto de uma faixa está em andamento.
+    pub fn partial_piece_bytes(&self) -> Vec<u64> {
+        self.lengths
+            .iter_piece_infos()
+            .map(|info| {
+                let index = info.piece_index.get() as usize;
+                if self.have.as_slice()[index] {
+                    return 0;
+                }
+                let chunks = self.lengths.chunks_per_piece(info.piece_index) as usize;
+                let first = self.lengths.default_chunks_per_piece() as usize * index;
+                let mut written = 0u64;
+                for bit in &self.chunk_status[first..first + chunks] {
+                    if *bit {
+                        written += self
+                            .lengths
+                            .chunk_size(info.piece_index, written as u32)
+                            .unwrap_or_default() as u64;
+                    }
+                }
+                written.min(info.len as u64)
+            })
+            .collect()
+    }
+
     pub fn reserve_needed_piece(&mut self, index: ValidPieceIndex) {
         self.queue_pieces.set(index.get() as usize, false)
     }
@@ -248,8 +275,55 @@ impl ChunkTracker {
             .filter_map(|id| self.lengths.validate_piece_index(id))
     }
 
+    /// Primeira peça da fila aceita por `accept`, na ordem da fila. A fila pode
+    /// ser enorme: quem só precisa de uma peça não precisa montar um `Vec` com
+    /// todas elas a cada pedido.
+    pub(crate) fn first_queued_piece<'a>(
+        &'a self,
+        file_priorities: &'a FilePriorities,
+        file_infos: &'a FileInfos,
+        accept: impl Fn(ValidPieceIndex) -> bool,
+    ) -> Option<ValidPieceIndex> {
+        self.iter_queued_pieces(file_priorities, file_infos)
+            .find(|piece| accept(*piece))
+    }
+
     pub(crate) fn is_piece_have(&self, id: ValidPieceIndex) -> bool {
         self.have.as_slice()[id.get() as usize]
+    }
+
+
+    /// Os peers que acabaram de entrar raramente têm a mesma peça "da moda"
+    /// que todo mundo. Devolve até `limit` peças da fila que estão entre as
+    /// mais raras segundo `rarity` (quantos peers têm cada peça) — a escolha
+    /// entre elas fica com quem chama, e o resto da fila segue na ordem normal.
+    ///
+    /// Uma passada O(fila) em vez de ordenar o torrent inteiro: a fila pode ter
+    /// dezenas de milhares de peças num torrent grande.
+    pub(crate) fn rarest_queued_pieces(
+        &self,
+        file_priorities: &FilePriorities,
+        file_infos: &FileInfos,
+        rarity: impl Fn(ValidPieceIndex) -> u8,
+        limit: usize,
+    ) -> Vec<ValidPieceIndex> {
+        if limit == 0 {
+            return Vec::new();
+        }
+        // (raridade, peça) — mantida ordenada do mais raro para o menos raro.
+        let mut best: Vec<(u8, ValidPieceIndex)> = Vec::with_capacity(limit + 1);
+        for piece in self.iter_queued_pieces(file_priorities, file_infos) {
+            let count = rarity(piece);
+            if best.len() == limit && count >= best[limit - 1].0 {
+                continue;
+            }
+            let at = best.partition_point(|(c, _)| *c <= count);
+            best.insert(at, (count, piece));
+            if best.len() > limit {
+                best.pop();
+            }
+        }
+        best.into_iter().map(|(_, piece)| piece).collect()
     }
 
     pub fn mark_piece_broken_if_not_have(&mut self, index: ValidPieceIndex) {

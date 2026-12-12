@@ -56,16 +56,26 @@ export interface TrackerInfo {
   url: string;
 }
 
-/** Mapa de peças reduzido a colunas, como o motor manda para a barra de detalhes. */
+/**
+ * Mapa de peças reduzido a faixas contíguas, como o motor manda para as barras
+ * do painel de detalhes. Todos os números são contados peça a peça pelo chunk
+ * tracker e pelos bitfields dos peers conectados.
+ */
 export interface PieceMap {
   /** Peças totais do torrent. */
   totalPieces: number;
-  /** Peças representadas em cada coluna (a soma é o total). */
+  /** Peças representadas em cada faixa (a soma é o total). */
   pieces: number[];
-  /** Quantas dessas peças já temos. */
+  /** Quantas dessas peças já temos (verificadas). */
   have: number[];
-  /** Média de peers conectados que anunciaram cada peça da coluna. */
-  availability: number[];
+  /** Quantas dessas peças algum peer conectado anunciou. */
+  sources: number[];
+  /** Dentre as que temos, quantas outros peers também têm. */
+  common: number[];
+  /** Quanto da faixa já baixamos em quintos de uma peça (0..=5·sheets). */
+  downloadedBucket: number[];
+  /** Bytes de uma peça da faixa. */
+  pieceBytes: number[];
 }
 
 export interface Torrent {
@@ -149,6 +159,8 @@ export interface SpeedPoint {
 }
 
 export interface Settings {
+  /** Versão do esquema de settings (migração automática no backend). */
+  version: number;
   downloadDir: string;
   maxDownloadSpeed: number; // KB/s, 0 = unlimited
   maxUploadSpeed: number; // KB/s, 0 = unlimited
@@ -158,7 +170,7 @@ export interface Settings {
   upnp: boolean;
   ipv6: boolean;
   utp: boolean;
-  maxPeersPerTorrent: number; // 0 = padrão do librqbit (128)
+  maxPeersPerTorrent: number; // 0 = padrão do motor (500)
   proxyUrl: string;
   blocklistPath: string;
   /** Torrents baixando ao mesmo tempo; 0 = sem limite. */
@@ -173,6 +185,12 @@ export interface Settings {
   notifyOnComplete: boolean;
   /** O que fazer quando todos os downloads terminarem. */
   onCompleteAction: 'none' | 'openFolder' | 'sleep' | 'shutdown' | 'quit';
+  // SweetTorrent Link (acesso remoto)
+  linkEnabled: boolean;
+  linkPort: number;
+  linkBindLan: boolean;
+  linkToken: string;
+  linkHttps: boolean;
 }
 
 export type EngineState = 'starting' | 'ready' | 'error' | 'unavailable';
@@ -193,3 +211,14 @@ export interface Snapshot {
 }
 
 export type FilterId = 'all' | 'downloading' | 'seeding' | 'paused' | 'error';
+
+export interface LinkStatus {
+  enabled: boolean;
+  running: boolean;
+  bind: string;
+  port: number;
+  token: string;
+  localUrl: string | null;
+  lanUrl: string | null;
+  error: string | null;
+}

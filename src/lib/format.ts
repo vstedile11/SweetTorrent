@@ -15,6 +15,21 @@ export function formatSpeed(bytesPerSec: number): string {
   return `${formatBytes(bytesPerSec)}/s`;
 }
 
+/* Os limites globais são guardados no motor em KB/s (bytes), mas a interface
+   fala em Mb/s (bits), a unidade com que as pessoas conhecem a própria linha.
+   1 Mb/s = 128 KB/s exato, e é essa a única conversão usada no app. */
+
+/** KB/s do motor → Mb/s para exibir (duas casas no máximo, sem zero sobrando). */
+export function kbpsToMbps(kbps: number): number {
+  return Math.round((kbps / 128) * 100) / 100;
+}
+
+/** Mb/s digitado → KB/s inteiro do motor. */
+export function mbpsToKbps(mbps: number): number {
+  if (!Number.isFinite(mbps) || mbps <= 0) return 0;
+  return Math.max(0, Math.round(mbps * 128));
+}
+
 export function formatEta(seconds: number | null, locale: Locale = getCurrentLocale()): string {
   if (seconds === null || !Number.isFinite(seconds) || seconds < 0) return '—';
   if (seconds === 0) return getMessages(locale).now;

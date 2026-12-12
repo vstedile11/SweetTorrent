@@ -17,12 +17,12 @@ export interface MenuItem {
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
 
 const panelClass =
-  'rounded-field border border-white/[0.08] bg-panel-2/95 p-1 shadow-modal backdrop-blur-md';
+  'rounded-field border border-hi/[0.08] bg-panel-2/95 p-1 shadow-modal backdrop-blur-md';
 
 function itemClass(item: MenuItem) {
   return (
     'flex w-full items-center gap-2.5 rounded-[9px] px-2.5 py-[7px] text-left text-[12px] transition-colors ' +
-    (item.danger ? 'text-coral hover:bg-coral/15' : 'text-[#dfe4ea] hover:bg-panel-3') +
+    (item.danger ? 'text-coral hover:bg-coral/15' : 'text-fg-hi hover:bg-panel-3') +
     (item.disabled ? ' pointer-events-none opacity-40' : '')
   );
 }
@@ -39,7 +39,7 @@ function MenuItems({ items, onClose }: { items: MenuItem[]; onClose: () => void 
           className="relative"
           onPointerEnter={() => setOpen(item.children && !item.disabled ? index : null)}
         >
-          {item.dividerBefore ? <div className="my-1 h-px bg-white/[0.07]" /> : null}
+          {item.dividerBefore ? <div className="my-1 h-px bg-hi/[0.07]" /> : null}
           <button
             type="button"
             role="menuitem"

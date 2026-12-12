@@ -1,6 +1,6 @@
 [package]
 name = "sweettorrent"
-version = "1.1.0"
+version = "1.2.0"
 description = "SweetTorrent desktop client"
 authors = ["you"]
 edition = "2021"
@@ -14,6 +14,11 @@ tauri-build = { version = "2", features = [] }
 
 [patch.crates-io]
 librqbit = { path = "vendor/librqbit" }
+
+[dev-dependencies]
+# Só em testes: expõe os módulos internos do fork (peças, chunk tracker). A
+# chave `features` aqui se soma às do `[dependencies]`.
+librqbit = { version = "9", features = ["internal-test-api"] }
 
 [dependencies]
 tauri = { version = "2", features = ["tray-icon", "image-ico"] }
@@ -29,11 +34,15 @@ serde_json = "1"
 # disponibilidade não teria dado real. Ao subir a versão do librqbit, reaplique
 # o patch (veja vendor/librqbit/README.sweettorrent.md).
 librqbit = "9"
+# Os testes do fork (src/vendor_engine_tests.rs) precisam dos tipos de peça do
+# crate auxiliar. Versão fixada igual à que o librqbit 9.1.0 usa.
+librqbit-core = "=9.1.0"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
 anyhow = "1"
 base64 = "0.22"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-appender = { version = "0.2", features = ["parking_lot"] }
 ipconfig = "0.3.4"
 # Locks sem envenenamento: um panic em qualquer thread não pode derrubar o
 # IP Guardian (o componente de segurança não pode "morrer" por causa disso).
@@ -42,3 +51,10 @@ parking_lot = "0.12"
 # native-tls no Windows usa Schannel (sem compilar OpenSSL/aws-lc).
 reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
 semver = "1"
+# Tokens de sessão do SweetTorrent Link: CSPRNG do sistema.
+getrandom = "0.3"
+# SweetTorrent Link (servidor HTTP local/remoto)
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio", "query"] }
+axum-server = { version = "0.7", features = ["tls-rustls"] }
+rcgen = "0.13"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }

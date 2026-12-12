@@ -3,13 +3,15 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="color-scheme" content="dark" />
     <link rel="icon" type="image/png" href="/logo.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+    
     <title>SweetTorrent</title>
-    <!-- Fundo já na primeira pintura: o WebView2 nasce branco e o app é escuro. -->
+    <!-- Fundo já na primeira pintura: o WebView2 nasce branco. O tema vem do
+         localStorage antes do React existir, senão o primeiro frame pinta na
+         cor errada e a janela (que abre oculta de propósito) daria um flash. -->
     <style>
       html,
       body {
@@ -17,7 +19,25 @@
         height: 100%;
         background: #0b0d11;
       }
+      html[data-theme='light'],
+      html[data-theme='light'] body {
+        background: #e9ebf2;
+      }
     </style>
+    <script>
+      (function () {
+        try {
+          var saved = JSON.parse(localStorage.getItem('st.ui') || '{}');
+          var theme = saved.theme === 'light' || saved.theme === 'system' ? saved.theme : 'dark';
+          if (theme === 'system') {
+            theme = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+          }
+          document.documentElement.dataset.theme = theme;
+        } catch (err) {
+          document.documentElement.dataset.theme = 'dark';
+        }
+      })();
+    </script>
   </head>
   <body>
     <div id="root"></div>

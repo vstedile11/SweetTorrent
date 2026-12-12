@@ -2,22 +2,229 @@
 @tailwind components;
 @tailwind utilities;
 
-:root {
-  --bg: #0b0d11;
-  --panel: #161a21;
-  --panel-2: #1c212a;
-  --panel-3: #232935;
-  --line: #272e39;
-  --line-soft: #202733;
-  --text: #e7eaee;
-  --text-muted: #8b939e;
-  --text-faint: #5b636e;
-  --accent: #a78bfa;
-  --accent-strong: #8b5cf6;
-  --green: #3ecf6a;
-  --red: #f06d6d;
-  --amber: #eab84f;
+/* ====== Tokens de tema ======
+   A fonte de verdade é o triple RGB (`--*-rgb`): assim o Tailwind consegue
+   montar `rgb(var(--panel-rgb) / <alpha-value>)` e `bg-panel-2/40` continua
+   funcionando, enquanto `var(--panel)` segue sendo uma cor para o CSS e para
+   os estilos inline. O tema claro só reescreve os triples. */
+:root,
+html[data-theme='dark'] {
+  --shell-rgb: 11 13 17;
+  --surface-rgb: 16 19 25;
+  --panel-rgb: 22 26 33;
+  --panel-2-rgb: 28 33 42;
+  --panel-3-rgb: 35 41 53;
+  --row-hover-rgb: 28 33 42;
+  --well-rgb: 8 10 14;
+  --edge-rgb: 28 32 38;
+  --line-rgb: 39 46 57;
+  --line-soft-rgb: 32 39 51;
+
+  --text-rgb: 231 234 238;
+  --text-hi-rgb: 223 228 234;
+  --text-bright-rgb: 244 246 249;
+  --text-muted-rgb: 139 147 158;
+  --text-faint-rgb: 91 99 110;
+
+  --accent-rgb: 167 139 250;
+  --accent-strong-rgb: 139 92 246;
+  --accent-ink-rgb: 196 181 253;
+  --green-rgb: 62 207 106;
+  --green-ink-rgb: 116 229 154;
+  --red-rgb: 240 109 109;
+  --red-ink-rgb: 252 165 165;
+  --amber-rgb: 234 184 79;
+  --amber-ink-rgb: 242 205 122;
+  --blue-rgb: 90 169 255;
+  --blue-ink-rgb: 156 203 255;
+
+  /* tinta de realce: branco sobre escuro, grafite sobre claro */
+  --hi-rgb: 255 255 255;
+  --lo-rgb: 0 0 0;
+  --paper-rgb: 255 255 255;
+  --on-accent-rgb: 11 13 17;
+  --danger-fill-rgb: 192 79 79;
+  --danger-wash-rgb: 36 20 23;
+
+  --shell: rgb(var(--shell-rgb));
+  --surface: rgb(var(--surface-rgb));
+  --panel: rgb(var(--panel-rgb));
+  --panel-2: rgb(var(--panel-2-rgb));
+  --panel-3: rgb(var(--panel-3-rgb));
+  --row-hover: rgb(var(--row-hover-rgb));
+  --well: rgb(var(--well-rgb));
+  --edge: rgb(var(--edge-rgb));
+  --line: rgb(var(--line-rgb));
+  --line-soft: rgb(var(--line-soft-rgb));
+  --bg: var(--shell);
+
+  --text-hi: rgb(var(--text-hi-rgb));
+  --text-bright: rgb(var(--text-bright-rgb));
+  --text: rgb(var(--text-rgb));
+  --text-hi: rgb(var(--text-hi-rgb));
+  --text-bright: rgb(var(--text-bright-rgb));
+  --text-muted: rgb(var(--text-muted-rgb));
+  --text-faint: rgb(var(--text-faint-rgb));
+  /* texto de ênfase sobre painel (branco no escuro, tinta no claro) e o
+     glifo que mora em cima do preenchimento do acento */
+  --paper: rgb(var(--paper-rgb));
+  --on-accent: rgb(var(--on-accent-rgb));
+  --danger-wash: rgb(var(--danger-wash-rgb));
+
+  --accent: rgb(var(--accent-rgb));
+  --accent-strong: rgb(var(--accent-strong-rgb));
+  --accent-ink: rgb(var(--accent-ink-rgb));
+  --green: rgb(var(--green-rgb));
+  --green-ink: rgb(var(--green-ink-rgb));
+  --red: rgb(var(--red-rgb));
+  --coral: var(--red);
+  --red-ink: rgb(var(--red-ink-rgb));
+  --amber: rgb(var(--amber-rgb));
+  --amber-ink: rgb(var(--amber-ink-rgb));
+  --blue: rgb(var(--blue-rgb));
+  --blue-ink: rgb(var(--blue-ink-rgb));
+
+  /* efeitos que o tema claro precisa inverter */
+  --scrim: rgba(3, 5, 9, 0.62);
+  --hairline: rgba(255, 255, 255, 0.06);
+  --gloss: rgba(255, 255, 255, 0.05);
+  --gloss-strong: rgba(255, 255, 255, 0.09);
+  --well-inner: inset 0 1px 2px rgba(0, 0, 0, 0.55);
+  --shadow-lift: inset 0 1px 0 rgba(255, 255, 255, 0.045), 0 12px 32px rgba(0, 0, 0, 0.38);
+  --shadow-float: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 18px 44px rgba(0, 0, 0, 0.45);
+  --shadow-modal: 0 24px 64px rgba(0, 0, 0, 0.55);
+  --shadow-pop: 0 10px 28px rgba(0, 0, 0, 0.42);
+  --thumb: #2c313a;
+  --thumb-hover: #3a414c;
+  --switch-shadow: rgba(0, 0, 0, 0.28);
+  --tooltip-bg: #1b1f27;
+  --sel-bg: rgba(167, 139, 250, 0.28);
+  --sel-fg: #ffffff;
+  --led-shade: rgba(0, 0, 0, 1);
+  --grid-line: rgba(255, 255, 255, 0.06);
+  --danger-fill: rgb(var(--danger-fill-rgb));
+  --btn-icon-color: #98a1ac;
+  --shimmer: rgba(255, 255, 255, 0.38);
+  --grid-line-strong: rgba(255, 255, 255, 0.1);
+  --accent-glow: rgba(167, 139, 250, 0.25);
+  --edge-glow: rgba(196, 181, 253, 0.55);
+  --glow-accent: rgba(167, 139, 250, 0.35);
+  --glow-accent-strong: rgba(139, 92, 246, 0.28);
+  --cloud-filter: none;
+  --cloud-base: 0.05;
+
+  /* paleta das faixas do mapa de peças: `top` é o brilho do topo da célula,
+     o chapa é a cor da base, `soft` é o fantasma da célula ainda vazia */
+  --seg-down: #a78bfa;
+  --seg-down-top: #bda4fc;
+  --seg-down-soft: rgba(167, 139, 250, 0.16);
+  --seg-common: #3ecf6a;
+  --seg-common-top: #5dd981;
+  --seg-common-soft: rgba(62, 207, 106, 0.14);
+  --seg-rare: #4c8dff;
+  --seg-rare-top: #6f9dff;
+  --seg-rare-soft: rgba(76, 141, 255, 0.14);
+  --seg-missing: #f06d6d;
+  --seg-missing-top: #f58a8a;
+  --seg-missing-soft: rgba(240, 109, 109, 0.14);
+  --seg-idle: #2b3340;
+  --seg-idle-top: #2b3340;
+  --seg-idle-soft: transparent;
+  --track: rgba(255, 255, 255, 0.05);
+  --track-ring: rgba(255, 255, 255, 0.045);
+  --edge-line: rgba(255, 255, 255, 0.55);
   color-scheme: dark;
+}
+
+/* Tema claro: papel frio com um sopro de violeta, para o acento continuar
+   parecendo a mesma marca. Superfícies ganham profundidade por sombra suave
+   e não por borda pesada; os tons semânticos descem de luminância porque
+   #3ecf6a e #eab84f somem sobre branco. */
+html[data-theme='light'] {
+  --shell-rgb: 233 235 242;
+  --surface-rgb: 243 245 250;
+  --panel-rgb: 255 255 255;
+  --panel-2-rgb: 240 243 250;
+  --panel-3-rgb: 231 236 246;
+  --row-hover-rgb: 226 231 246;
+  --well-rgb: 233 236 244;
+  --edge-rgb: 221 226 236;
+  --line-rgb: 221 226 237;
+  --line-soft-rgb: 231 235 242;
+
+  --text-rgb: 22 25 32;
+  --text-hi-rgb: 30 34 43;
+  --text-bright-rgb: 12 14 19;
+  --text-muted-rgb: 88 96 110;
+  --text-faint-rgb: 138 146 160;
+
+  --accent-rgb: 124 77 226;
+  --accent-strong-rgb: 109 40 217;
+  --accent-ink-rgb: 91 33 182;
+  --green-rgb: 22 158 88;
+  --green-ink-rgb: 14 116 66;
+  --red-rgb: 217 72 72;
+  --red-ink-rgb: 171 32 32;
+  --amber-rgb: 176 118 12;
+  --amber-ink-rgb: 141 92 8;
+  --blue-rgb: 31 111 222;
+  --blue-ink-rgb: 19 74 158;
+
+  --hi-rgb: 26 31 42;
+  --lo-rgb: 26 31 42;
+  --paper-rgb: 24 28 36;
+  --on-accent-rgb: 255 255 255;
+  --danger-fill-rgb: 180 50 46;
+  --danger-wash-rgb: 253 236 236;
+
+  --scrim: rgba(28, 33, 45, 0.3);
+  --hairline: rgba(24, 29, 40, 0.09);
+  --gloss: rgba(255, 255, 255, 0.7);
+  --gloss-strong: rgba(255, 255, 255, 0.9);
+  --well-inner: inset 0 1px 2px rgba(28, 33, 45, 0.08);
+  --shadow-lift: 0 1px 2px rgba(24, 29, 40, 0.05), 0 10px 26px -12px rgba(24, 29, 40, 0.16);
+  --shadow-float: 0 1px 2px rgba(24, 29, 40, 0.06), 0 18px 40px -16px rgba(24, 29, 40, 0.2);
+  --shadow-modal: 0 24px 60px -12px rgba(24, 29, 40, 0.26), 0 4px 12px rgba(24, 29, 40, 0.08);
+  --shadow-pop: 0 10px 24px -10px rgba(24, 29, 40, 0.22);
+  --thumb: #c8cfdd;
+  --thumb-hover: #aab3c6;
+  --switch-shadow: rgba(0, 0, 0, 0.28);
+  --tooltip-bg: #1f242e;
+  --sel-bg: rgba(124, 77, 226, 0.18);
+  --sel-fg: #12151b;
+  --led-shade: rgba(255, 255, 255, 0.9);
+  --grid-line: rgba(26, 31, 42, 0.07);
+  --btn-icon-color: #6b7484;
+  --shimmer: rgba(255, 255, 255, 0.62);
+  --grid-line-strong: rgba(26, 31, 42, 0.14);
+  --accent-glow: rgba(124, 77, 234, 0.18);
+  --edge-glow: rgba(124, 77, 234, 0.3);
+  --glow-accent: rgba(124, 77, 234, 0.24);
+  --glow-accent-strong: rgba(109, 40, 217, 0.18);
+  /* as nuvens são branca: sobre papel precisam virar tinta para aparecer */
+  --cloud-filter: invert(1);
+  --cloud-base: 0.09;
+
+  /* no claro os chapas descem de luminância: #3ecf6a e #a78bfa somem sobre branco */
+  --seg-down: #7c4dea;
+  --seg-down-top: #8f68f0;
+  --seg-down-soft: rgba(124, 77, 234, 0.13);
+  --seg-common: #169b57;
+  --seg-common-top: #1fae66;
+  --seg-common-soft: rgba(22, 155, 87, 0.12);
+  --seg-rare: #2f6fe0;
+  --seg-rare-top: #4a84ec;
+  --seg-rare-soft: rgba(47, 111, 224, 0.12);
+  --seg-missing: #d94848;
+  --seg-missing-top: #e15f5f;
+  --seg-missing-soft: rgba(217, 72, 72, 0.12);
+  --seg-idle: #dce1eb;
+  --seg-idle-top: #dce1eb;
+  --seg-idle-soft: rgba(26, 31, 42, 0.05);
+  --track: rgba(26, 31, 42, 0.08);
+  --track-ring: rgba(26, 31, 42, 0.06);
+  --edge-line: rgba(26, 31, 42, 0.45);
+  color-scheme: light;
 }
 
 * {
@@ -28,6 +235,24 @@ html,
 body,
 #root {
   height: 100%;
+}
+
+/* A interface não é texto corrido: nada na janela principal pode ser
+   selecionado/destacado — seleção solta em UI dá ao app ar de mal acabado.
+   Campos de entrada voltam a selecionar, porque lá o texto É o conteúdo. */
+html,
+body,
+#root {
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+input,
+textarea,
+select,
+[contenteditable='true'] {
+  -webkit-user-select: text;
+  user-select: text;
 }
 
 body {
@@ -80,14 +305,14 @@ textarea:focus-visible,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  background: #1b1f27;
-  color: var(--text);
+  background: var(--tooltip-bg);
+  color: #eceff3;
   border: 1px solid rgba(255, 255, 255, 0.09);
   border-radius: 7px;
   padding: 4px 8px;
   font-size: 11px;
   line-height: 1.35;
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+  box-shadow: var(--shadow-pop);
   opacity: 0;
   transition: opacity 0.12s ease;
 }
@@ -103,59 +328,68 @@ textarea:focus-visible,
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: #2c313a;
+  background: var(--thumb);
   border-radius: 999px;
   border: 2px solid transparent;
   background-clip: padding-box;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: #3a414c;
+  background: var(--thumb-hover);
   border: 2px solid transparent;
   background-clip: padding-box;
 }
 
 ::selection {
-  background: rgba(167, 139, 250, 0.28);
-  color: white;
+  background: var(--sel-bg);
+  color: var(--sel-fg);
 }
 
 @layer components {
   .panel {
-    @apply bg-panel border border-white/[0.06] rounded-card shadow-lift;
+    @apply bg-panel rounded-card shadow-lift;
+    border: 1px solid var(--hairline);
   }
   .btn-primary {
-    @apply inline-flex items-center gap-2 px-3.5 py-2 rounded-field bg-accent-strong text-white text-[13px] font-semibold transition-all duration-150;
+    @apply inline-flex items-center gap-2 px-3.5 py-2 rounded-field text-[13px] font-semibold transition-all duration-150;
+    background: var(--accent-strong);
+    color: #fff;
   }
   .btn-primary:hover {
     filter: brightness(1.12);
-    box-shadow: 0 4px 18px rgba(139, 92, 246, 0.35);
+    box-shadow: 0 4px 18px rgb(var(--accent-strong-rgb) / 0.35);
   }
   .btn-primary:active {
     transform: translateY(1px);
   }
   .btn-ghost {
-    @apply inline-flex items-center gap-2 px-3 py-2 rounded-field text-[13px] text-[#c3cad3] transition-colors duration-150;
+    @apply inline-flex items-center gap-2 px-3 py-2 rounded-field text-[13px] transition-colors duration-150;
+    color: var(--text-hi);
   }
   .btn-ghost:hover {
-    @apply bg-panel-3 text-white;
+    @apply bg-panel-3;
+    color: var(--text-bright);
   }
   /* perigo: mesmo corpo do btn-primary, tinta coral do app (o modal de
      remover torrent já usava esta classe sem ela existir) */
   .btn-danger {
-    @apply inline-flex items-center gap-2 px-3.5 py-2 rounded-field bg-[#c04f4f] text-white text-[13px] font-semibold transition-all duration-150;
+    @apply inline-flex items-center gap-2 px-3.5 py-2 rounded-field text-[13px] font-semibold transition-all duration-150;
+    background: var(--danger-fill);
+    color: #fff;
   }
   .btn-danger:hover {
     filter: brightness(1.12);
-    box-shadow: 0 4px 18px rgba(240, 109, 109, 0.35);
+    box-shadow: 0 4px 18px rgb(var(--red-rgb) / 0.35);
   }
   .btn-danger:active {
     transform: translateY(1px);
   }
   .btn-icon {
-    @apply inline-flex items-center justify-center w-8 h-8 rounded-[10px] text-[#98a1ac] transition-colors duration-150;
+    @apply inline-flex items-center justify-center w-8 h-8 rounded-[10px] transition-colors duration-150;
+    color: var(--btn-icon-color);
   }
   .btn-icon:hover {
-    @apply bg-panel-3 text-white;
+    @apply bg-panel-3;
+    color: var(--text-bright);
   }
   .btn-icon:disabled {
     @apply opacity-35 cursor-default pointer-events-none;
@@ -164,47 +398,81 @@ textarea:focus-visible,
      As regras são mais específicas que .btn-icon:hover para a cor não virar
      branco ao passar o mouse. */
   .btn-icon.icon-blue {
-    color: #5aa9ff;
+    color: var(--blue);
   }
   .btn-icon.icon-blue:hover {
-    background: rgba(90, 169, 255, 0.14);
-    color: #9ccbff;
+    background: rgb(var(--blue-rgb) / 0.14);
+    color: var(--blue-ink);
   }
   .btn-icon.icon-green {
     color: var(--green);
   }
   .btn-icon.icon-green:hover {
-    background: rgba(62, 207, 106, 0.14);
-    color: #74e59a;
+    background: rgb(var(--green-rgb) / 0.14);
+    color: var(--green-ink);
   }
   .btn-icon.icon-amber {
     color: var(--amber);
   }
   .btn-icon.icon-amber:hover {
-    background: rgba(234, 184, 79, 0.14);
-    color: #f2cd7a;
+    background: rgb(var(--amber-rgb) / 0.14);
+    color: var(--amber-ink);
   }
   .btn-icon.icon-red {
     color: var(--red);
   }
   .btn-icon.icon-red:hover {
-    background: rgba(240, 109, 109, 0.14);
-    color: #ff9494;
+    background: rgb(var(--red-rgb) / 0.14);
+    color: var(--red-ink);
   }
   .input {
-    @apply rounded-field border border-white/[0.07] bg-panel-2 px-3 text-[13px] text-[var(--text)] placeholder:text-[var(--text-faint)] outline-none transition-colors;
+    @apply rounded-field bg-panel-2 px-3 text-[13px] outline-none transition-colors;
+    border: 1px solid var(--hairline);
+    color: var(--text);
+  }
+  .input::placeholder {
+    color: var(--text-faint);
   }
   .input:focus {
-    border-color: rgba(167, 139, 250, 0.55);
+    border-color: rgb(var(--accent-rgb) / 0.55);
   }
   .chip {
-    @apply inline-flex items-center gap-1 rounded-full border border-white/[0.07] bg-panel-2 px-2 py-[1px] text-[10px] text-[var(--text-muted)];
-  }
-  .kbd-hint {
-    @apply text-[10px] font-medium tracking-wide text-[#6b7683] px-1.5 py-0.5 rounded border border-line bg-panel-2;
+    @apply inline-flex items-center gap-1 rounded-full px-2 py-[1px] text-[10px];
+    border: 1px solid var(--hairline);
+    background: var(--panel-2);
+    color: var(--text-muted);
   }
   .th {
-    @apply text-[10px] font-semibold uppercase tracking-[0.12em] text-[var(--text-faint)] select-none;
+    @apply text-[10px] font-semibold uppercase tracking-[0.12em] select-none;
+    color: var(--text-faint);
+  }
+  /* véu que escurece a janela atrás de um modal */
+  .scrim {
+    background: var(--scrim);
+  }
+  /* arrastar-e-soltar: roxo suave da marca sobre a janela inteira. O drop é do
+     WebView (dragDropEnabled), então o véu é só feedback — nada de pointer. */
+  .drop-veil {
+    pointer-events: none;
+    background:
+      radial-gradient(115% 90% at 50% 45%, rgb(var(--accent-rgb) / 0.26), transparent 72%),
+      rgb(var(--accent-strong-rgb) / 0.16);
+    backdrop-filter: blur(12px) saturate(1.1);
+    -webkit-backdrop-filter: blur(12px) saturate(1.1);
+    animation: drop-veil-in 140ms ease-out backwards;
+  }
+  @keyframes drop-veil-in {
+    from {
+      opacity: 0;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .drop-veil {
+      animation: none;
+    }
   }
   /* Shift+clique seleciona intervalo: com Shift apertado a webview não pode
      entrar em seleção de texto e arrastar os spans das linhas. */
@@ -243,10 +511,10 @@ textarea:focus-visible,
 /* coxim de sombra preta suave logo atrás dos números, sem véu sobre os LEDs */
 .speed-reading {
   text-shadow:
-    0 0 15px rgba(0, 0, 0, 1),
-    0 0 15px rgba(0, 0, 0, 0.95),
-    0 0 15px rgba(0, 0, 0, 0.8),
-    0 0 18px rgba(0, 0, 0, 0.55);
+    0 0 15px var(--led-shade),
+    0 0 15px var(--led-shade),
+    0 0 15px var(--led-shade),
+    0 0 18px var(--led-shade);
 }
 
 /* brilho que varre a barra de progresso enquanto o download está ativo */
@@ -261,7 +529,7 @@ textarea:focus-visible,
   background: linear-gradient(
     100deg,
     transparent 25%,
-    rgba(255, 255, 255, 0.38) 50%,
+    var(--shimmer) 50%,
     transparent 75%
   );
   transform: translateX(-110%);
@@ -293,7 +561,8 @@ textarea:focus-visible,
   left: -320px;
   width: 260px;
   height: auto;
-  opacity: 0.05;
+  opacity: var(--cloud-base);
+  filter: var(--cloud-filter);
   user-select: none;
   pointer-events: none;
   /* drift em transform + will-change: as nuvens vivem numa camada do
@@ -433,46 +702,38 @@ html[data-window-hidden='true'] .cloud-img {
   }
 }
 
-/* ícones de filtro selecionados: halo suave via drop-shadow (camada própria, barata) */
-.icon-glow-white {
-  filter: drop-shadow(0 0 5px rgba(255, 255, 255, 0.45));
-}
-.icon-glow-amber {
-  filter: drop-shadow(0 0 5px rgba(233, 185, 92, 0.5));
-}
-
 /* botão de slot de plugin: o estado vem do plugin (via ui.set) —
    'active' acende azul, 'alert' acende âmbar, sem estado fica apagado */
 .ui-slot-on {
-  color: #7db4ff;
-  background: rgba(59, 130, 246, 0.12);
+  color: var(--blue);
+  background: rgb(var(--blue-rgb) / 0.12);
   box-shadow:
-    0 0 12px -2px rgba(96, 165, 250, 0.6),
-    inset 0 0 8px -3px rgba(96, 165, 250, 0.55);
+    0 0 12px -2px rgb(var(--blue-rgb) / 0.6),
+    inset 0 0 8px -3px rgb(var(--blue-rgb) / 0.55);
 }
 .ui-slot-on:hover {
-  color: #a8d0ff;
+  color: var(--blue-ink);
 }
 .ui-slot-alert {
-  color: #a5b4fc;
-  background: rgba(129, 140, 248, 0.13);
+  color: var(--accent-ink);
+  background: rgb(var(--accent-rgb) / 0.13);
   box-shadow:
-    0 0 12px -2px rgba(129, 140, 248, 0.55),
-    inset 0 0 8px -3px rgba(129, 140, 248, 0.5);
+    0 0 12px -2px rgb(var(--accent-rgb) / 0.55),
+    inset 0 0 8px -3px rgb(var(--accent-rgb) / 0.5);
 }
 .ui-slot-alert:hover {
-  color: #c3ccfd;
+  color: var(--accent-ink);
 }
 /* 'danger': vermelho vivo — o IP Guardian usa para túnel caído em modo Estrito */
 .ui-slot-danger {
-  color: #f87171;
-  background: rgba(239, 68, 68, 0.14);
+  color: var(--red);
+  background: rgb(var(--red-rgb) / 0.14);
   box-shadow:
-    0 0 12px -2px rgba(239, 68, 68, 0.6),
-    inset 0 0 8px -3px rgba(239, 68, 68, 0.55);
+    0 0 12px -2px rgb(var(--red-rgb) / 0.6),
+    inset 0 0 8px -3px rgb(var(--red-rgb) / 0.55);
 }
 .ui-slot-danger:hover {
-  color: #fca5a5;
+  color: var(--red-ink);
 }
 /* contribuição com texto: o botão quadrado vira retângulo */
 .ui-slot-wide {
@@ -514,8 +775,8 @@ html[data-window-hidden='true'] .cloud-img {
 }
 .plugin-card:hover {
   transform: translateY(-2px);
-  background-color: rgba(28, 33, 42, 0.72);
-  box-shadow: 0 4px 14px -10px rgba(139, 92, 246, 0.18);
+  background-color: rgb(var(--panel-2-rgb) / 0.72);
+  box-shadow: 0 4px 14px -10px rgb(var(--accent-strong-rgb) / 0.18);
 }
 .plugin-card:hover::before {
   opacity: 1;
@@ -537,10 +798,10 @@ html[data-window-hidden='true'] .cloud-img {
 }
 /* card ligado: moldura vive em roxo suave, com glow estático */
 .plugin-card-live {
-  border-color: rgba(139, 92, 246, 0.38);
+  border-color: rgb(var(--accent-strong-rgb) / 0.38);
   box-shadow:
-    0 0 16px -6px rgba(139, 92, 246, 0.45),
-    inset 0 0 18px -12px rgba(167, 139, 250, 0.5);
+    0 0 16px -6px rgb(var(--accent-strong-rgb) / 0.45),
+    inset 0 0 18px -12px rgb(var(--accent-rgb) / 0.5);
 }
 
 /* luz que segue o ponteiro dentro do card */
@@ -549,7 +810,7 @@ html[data-window-hidden='true'] .cloud-img {
   inset: 0;
   border-radius: inherit;
   pointer-events: none;
-  background: radial-gradient(170px circle at var(--mx, 50%) var(--my, 50%), rgba(167, 139, 250, 0.1), transparent 65%);
+  background: radial-gradient(170px circle at var(--mx, 50%) var(--my, 50%), rgb(var(--accent-rgb) / 0.1), transparent 65%);
   opacity: 0;
   transition: opacity 0.25s ease;
 }

@@ -31,10 +31,11 @@ pub struct RecheckPreview {
 /// Mede o que existe no disco para os arquivos informados.
 pub fn inspect_folder(folder: &Path, file_infos: &FileInfos) -> anyhow::Result<RecheckPreview> {
     if !folder.exists() {
-        anyhow::bail!(
+        anyhow::bail!(trf!(
+            "the folder {} no longer exists; choose where to save before rechecking",
             "a pasta {} não existe mais; escolha onde salvar antes de rechecar",
             folder.display()
-        );
+        ));
     }
 
     let mut present_bytes = 0u64;
@@ -73,12 +74,13 @@ pub fn inspect_folder(folder: &Path, file_infos: &FileInfos) -> anyhow::Result<R
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::locale::tr;
 
     #[test]
     fn missing_folder_is_reported_clearly() {
         let dir = std::env::temp_dir().join("sweettorrent-recheck-inexistente");
         let _ = std::fs::remove_dir_all(&dir);
         let err = inspect_folder(&dir, &FileInfos::new()).unwrap_err();
-        assert!(format!("{err}").contains("não existe"), "{err}");
+        assert!(format!("{err}").contains(tr("no longer exists", "não existe")), "{err}");
     }
 }

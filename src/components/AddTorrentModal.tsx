@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Link2,
   X,
@@ -81,10 +81,10 @@ function CheckBox({ state }: { state: 'on' | 'off' | 'some' }) {
       className={
         'flex h-[14px] w-[14px] shrink-0 items-center justify-center rounded-[4px] border transition-colors ' +
         (state === 'on'
-          ? 'border-accent bg-accent text-white'
+          ? 'border-accent bg-accent text-paper'
           : state === 'some'
             ? 'border-accent/70 bg-accent/15 text-accent'
-            : 'border-[#3a414c] bg-panel-3 text-transparent')
+            : 'border-line bg-panel-3 text-transparent')
       }
     >
       {state === 'on' ? <Check size={11} strokeWidth={3} /> : state === 'some' ? <Minus size={10} strokeWidth={3} /> : null}
@@ -122,6 +122,45 @@ export function AddTorrentModal() {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [filter, setFilter] = useState('');
 
+  // Fonte que chega do SO (arrastar-e-soltar, "abrir com") já é uma escolha
+  // feita: não faz sentido pedir de novo. A leitura é assíncrona, e uma fonte
+  // nova no meio da leitura da anterior manda a antiga embora.
+  const readRun = useRef(0);
+
+  const openConfig = async (kind: Tab, value: string) => {
+    const run = ++readRun.current;
+    setError(null);
+    setPreviewing(true);
+    const result = await previewTorrent(kind, value);
+    if (readRun.current !== run) return;
+    setPreviewing(false);
+    if (!result.ok || !result.preview) {
+      // Sem metadados não há o que configurar: volta para a origem com o motivo.
+      setError(result.error ?? t.couldNotReadMetadata);
+      return;
+    }
+    setPreview(result.preview);
+    setSource({ kind, value });
+    setFolder(settings.downloadDir || '');
+    setSubfolder(result.preview.isFolder);
+    setStart(true);
+    setFilter('');
+    setSelected(new Set(result.preview.files.map((f) => f.index)));
+    // pastas começam minimizadas (a raiz sintética \u0000root fica aberta)
+    const cols = new Set<string>();
+    const walk = (nodes: Node[]): void => {
+      for (const n of nodes) {
+        if (!n.file) {
+          cols.add(n.path);
+          walk(n.children);
+        }
+      }
+    };
+    walk(buildTree(result.preview.files));
+    setCollapsed(cols);
+    setStep('config');
+  };
+
   useEffect(() => {
     if (!open) return;
     setStep('input');
@@ -130,12 +169,15 @@ export function AddTorrentModal() {
     setPreview(null);
     setFilter('');
     setCollapsed(new Set());
-    // Fonte entregue pelo SO (magnet ou .torrent) entra já preenchida.
+    // Fonte entregue pelo SO (magnet ou .torrent) entra já preenchida e vai
+    // direto para a configuração.
     if (pendingSource) {
       setTab(pendingSource.kind);
       setMagnet(pendingSource.kind === 'magnet' ? pendingSource.value : '');
       setFilePath(pendingSource.kind === 'file' ? pendingSource.value : '');
+      void openConfig(pendingSource.kind, pendingSource.value);
     } else {
+      readRun.current += 1; // cancela qualquer leitura em andamento
       setTab('magnet');
       setMagnet('');
       setFilePath('');
@@ -217,33 +259,7 @@ export function AddTorrentModal() {
       setError(tab === 'magnet' ? t.pasteMagnetError : t.chooseTorrentFileError);
       return;
     }
-    setPreviewing(true);
-    const result = await previewTorrent(kind, value);
-    setPreviewing(false);
-    if (!result.ok || !result.preview) {
-      setError(result.error ?? t.couldNotReadMetadata);
-      return;
-    }
-    setPreview(result.preview);
-    setSource({ kind, value });
-    setFolder(settings.downloadDir || '');
-    setSubfolder(result.preview.isFolder);
-    setStart(true);
-    setFilter('');
-    setSelected(new Set(result.preview.files.map((f) => f.index)));
-    // pastas começam minimizadas (a raiz sintética \u0000root fica aberta)
-    const cols = new Set<string>();
-    const walk = (nodes: Node[]): void => {
-      for (const n of nodes) {
-        if (!n.file) {
-          cols.add(n.path);
-          walk(n.children);
-        }
-      }
-    };
-    walk(buildTree(result.preview.files));
-    setCollapsed(cols);
-    setStep('config');
+    await openConfig(kind, value);
   };
 
   const handleAdd = async () => {
@@ -288,7 +304,7 @@ export function AddTorrentModal() {
         <button
           key={key}
           onClick={() => toggleNode(n)}
-          className="flex w-full items-center gap-2 rounded-md py-[7px] pr-8 text-left transition-colors hover:bg-panel-2"
+          className="flex w-full items-center gap-2 rounded-md py-[7px] pr-8 text-left transition-colors hover:bg-row-hover"
           style={{ paddingLeft: 10 + depth * 18 }}
         >
           <span className="w-4 shrink-0" />{/* slot da seta: alinha com pastas */}
@@ -298,7 +314,7 @@ export function AddTorrentModal() {
           <span className="flex w-[14px] shrink-0 justify-center">
             <FileIcon size={13} className="text-[var(--text-faint)]" />
           </span>
-          <span className="min-w-0 flex-1 truncate text-[12px] text-[#dfe4ea]">{n.name}</span>
+          <span className="min-w-0 flex-1 truncate text-[12px] text-fg-hi">{n.name}</span>
           <span className="w-[76px] shrink-0 text-right text-[11px] tabular-nums text-[var(--text-muted)]">
             {formatBytes(n.file.size)}
           </span>
@@ -310,7 +326,7 @@ export function AddTorrentModal() {
     return (
       <div key={key}>
         <div
-          className="flex w-full cursor-pointer items-center gap-2 rounded-md py-[7px] pr-8 text-left transition-colors hover:bg-panel-2"
+          className="flex w-full cursor-pointer items-center gap-2 rounded-md py-[7px] pr-8 text-left transition-colors hover:bg-row-hover"
           style={{ paddingLeft: 10 + depth * 18 }}
           onClick={() => toggleNode(n)}
         >
@@ -327,7 +343,7 @@ export function AddTorrentModal() {
             <CheckBox state={state} />
           </span>
           <FolderIcon size={14} className="shrink-0 text-accent/70" />
-          <span className={'min-w-0 flex-1 truncate text-[12px] text-[#dfe4ea] ' + (depth === 0 && n.path === '\u0000root' ? 'font-semibold text-white' : '')}>
+          <span className={'min-w-0 flex-1 truncate text-[12px] text-fg-hi ' + (depth === 0 && n.path === '\u0000root' ? 'font-semibold text-paper' : '')}>
             {n.name}
           </span>
           <span className="w-[76px] shrink-0 text-right text-[11px] tabular-nums text-[var(--text-muted)]">
@@ -344,22 +360,23 @@ export function AddTorrentModal() {
   if (step === 'input') {
     return (
       <div className="fixed inset-0 z-50 flex items-center justify-center p-6">
-        <div className="absolute inset-0 bg-black/60 backdrop-blur-[2px]" onClick={() => !busy && close()} />
-        <div className="panel fade-slide-in relative z-10 w-full max-w-[560px] overflow-hidden shadow-modal">
-          <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
+        <div className="absolute inset-0 scrim backdrop-blur-[2px]" onClick={() => !busy && close()} />
+        {/* tamanho fixo: trocar de aba, escrever ou falhar não mexe na caixa */}
+        <div className="panel fade-slide-in relative z-10 flex h-[340px] w-[560px] max-w-[92vw] flex-col overflow-hidden shadow-modal">
+          <div className="flex shrink-0 items-center justify-between border-b border-line px-5 py-3.5">
             <div className="flex items-center gap-2.5">
               <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-accent/15 text-accent">
                 <Link2 size={15} />
               </div>
-              <h2 className="text-[15px] font-semibold tracking-tight text-white">{t.addTorrentTitle}</h2>
+              <h2 className="text-[15px] font-semibold tracking-tight text-paper">{t.addTorrentTitle}</h2>
             </div>
             <button className="btn-icon" onClick={close} aria-label={t.close} disabled={busy || previewing}>
               <X size={15} />
             </button>
           </div>
 
-          <div className="px-5 py-4">
-            <div className="mb-4 flex gap-1 rounded-[10px] bg-panel-2 p-1">
+          <div className="flex min-h-0 flex-1 flex-col px-5 py-4">
+            <div className="mb-4 flex shrink-0 gap-1 rounded-[10px] bg-panel-2 p-1">
               <button
                 onClick={() => {
                   setTab('magnet');
@@ -368,8 +385,8 @@ export function AddTorrentModal() {
                 className={
                   'flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-1.5 text-[12.5px] font-medium transition-colors ' +
                   (tab === 'magnet'
-                    ? 'bg-panel-3 text-white ring-1 ring-line'
-                    : 'text-[var(--text-faint)] hover:text-[#dfe4ea]')
+                    ? 'bg-panel-3 text-paper ring-1 ring-line'
+                    : 'text-[var(--text-faint)] hover:text-fg-hi')
                 }
               >
                 <Magnet size={13} />
@@ -383,8 +400,8 @@ export function AddTorrentModal() {
                 className={
                   'flex flex-1 items-center justify-center gap-2 rounded-md px-3 py-1.5 text-[12.5px] font-medium transition-colors ' +
                   (tab === 'file'
-                    ? 'bg-panel-3 text-white ring-1 ring-line'
-                    : 'text-[var(--text-faint)] hover:text-[#dfe4ea]')
+                    ? 'bg-panel-3 text-paper ring-1 ring-line'
+                    : 'text-[var(--text-faint)] hover:text-fg-hi')
                 }
               >
                 <FileUp size={13} />
@@ -393,8 +410,8 @@ export function AddTorrentModal() {
             </div>
 
             {tab === 'magnet' ? (
-              <>
-                <label className="mb-1.5 block text-[12px] font-medium text-[var(--text-muted)]">{t.magnetLink}</label>
+              <div className="flex min-h-0 flex-1 flex-col">
+                <label className="mb-1.5 block shrink-0 text-[12px] font-medium text-[var(--text-muted)]">{t.magnetLink}</label>
                 <textarea
                   value={magnet}
                   onChange={(e) => {
@@ -406,61 +423,49 @@ export function AddTorrentModal() {
                   }}
                   placeholder="magnet:?xt=urn:btih:..."
                   rows={3}
-                  className="input w-full resize-none px-3 py-2.5 leading-relaxed"
+                  className="input min-h-0 w-full flex-1 resize-none px-3 py-2.5 leading-relaxed"
                   autoFocus
                   spellCheck={false}
                   disabled={busy || previewing}
                 />
-                <p className="mt-1.5 text-[11px] text-[var(--text-faint)]">
-                  {t.magnetReadHint}
-                </p>
-              </>
+              </div>
             ) : (
-              <>
-                <label className="mb-1.5 block text-[12px] font-medium text-[var(--text-muted)]">
+              <div className="flex min-h-0 flex-1 flex-col">
+                <label className="mb-1.5 block shrink-0 text-[12px] font-medium text-[var(--text-muted)]">
                   Arquivo .torrent
                 </label>
                 <button
                   onClick={() => void chooseFile()}
                   disabled={busy || previewing}
-                  className="flex w-full items-center gap-3 rounded-field border border-dashed border-line bg-panel-2 px-3.5 py-3 text-left transition-colors hover:border-accent/40 hover:bg-panel-3 disabled:opacity-60"
+                  className="flex min-h-0 w-full flex-1 items-center gap-3 rounded-field border border-dashed border-line bg-panel-2 px-3.5 py-3 text-left transition-colors hover:border-accent/40 hover:bg-panel-3 disabled:opacity-60"
                 >
                   <FileUp size={18} className="shrink-0 text-[var(--text-faint)]" />
                   <span className="min-w-0 flex-1">
-                    <span className="block truncate text-[12.5px] text-[#dfe4ea]">
-                      {filePath ? filePath.split(/[\\/]/).pop() : 'Escolher arquivo .torrent'}
+                    <span className="block truncate text-[12.5px] text-fg-hi">
+                      {filePath ? filePath.split(/[\\/]/).pop() : t.chooseTorrentFile}
                     </span>
                     <span className="block truncate text-[10.5px] text-[var(--text-faint)]">
                       {filePath || t.noFileSelected}
                     </span>
                   </span>
                 </button>
-                <p className="mt-1.5 text-[11px] text-[var(--text-faint)]">
-                  {t.torrentLocalHint}
-                </p>
-              </>
+              </div>
             )}
 
             {error && (
-              <div className="mt-3 rounded-lg border border-coral/25 bg-coral/10 px-3 py-2 text-[12px] text-coral">
+              <div className="mt-3 shrink-0 rounded-lg border border-coral/25 bg-coral/10 px-3 py-2 text-[12px] text-coral">
                 {error}
               </div>
             )}
           </div>
 
-          <div className="flex items-center justify-end gap-2 border-t border-line px-5 py-3">
-            <p className="mr-auto text-[11px] text-[var(--text-faint)]">
-              {previewing ? (
-                <span className="flex items-center gap-1.5">
-                  <Loader2 size={11} className="animate-spin" />
-                  {t.readingMetadata}
-                </span>
-              ) : (
-                <>
-                  <span className="kbd-hint">Ctrl+Enter</span> {t.ctrlEnterContinue}
-                </>
-              )}
-            </p>
+          <div className="flex shrink-0 items-center justify-end gap-2 border-t border-line px-5 py-3">
+            {previewing && (
+              <p className="mr-auto flex items-center gap-1.5 text-[11px] text-[var(--text-faint)]">
+                <Loader2 size={11} className="animate-spin" />
+                {t.readingMetadata}
+              </p>
+            )}
             <button className="btn-ghost" onClick={close} disabled={busy || previewing}>{t.cancel}</button>
             <button className="btn-primary" onClick={() => void handleContinue()} disabled={busy || previewing}>
               {previewing ? <Loader2 size={13} className="animate-spin" /> : <Link2 size={13} />}
@@ -478,14 +483,14 @@ export function AddTorrentModal() {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-6">
-      <div className="absolute inset-0 bg-black/60 backdrop-blur-[2px]" onClick={() => !busy && close()} />
+      <div className="absolute inset-0 scrim backdrop-blur-[2px]" onClick={() => !busy && close()} />
       <div className="panel fade-slide-in relative z-10 flex h-[560px] w-[900px] max-w-full flex-col overflow-hidden shadow-modal">
         <div className="flex items-center justify-between border-b border-line px-5 py-3.5">
           <div className="flex min-w-0 items-center gap-2.5">
             <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent/15 text-accent">
               <Link2 size={15} />
             </div>
-            <h2 className="min-w-0 truncate text-[15px] font-semibold tracking-tight text-white">{preview.name}</h2>
+            <h2 className="min-w-0 truncate text-[15px] font-semibold tracking-tight text-paper">{preview.name}</h2>
           </div>
           <button className="btn-icon shrink-0" onClick={close} aria-label={t.close} disabled={busy}>
             <X size={15} />
@@ -512,7 +517,7 @@ export function AddTorrentModal() {
               </div>
             </div>
 
-            <label className="flex cursor-pointer items-center gap-2.5 text-[12.5px] text-[#dfe4ea]">
+            <label className="flex cursor-pointer items-center gap-2.5 text-[12.5px] text-fg-hi">
               <input
                 type="checkbox"
                 checked={subfolder}
@@ -520,18 +525,18 @@ export function AddTorrentModal() {
                 disabled={!preview.isFolder || busy}
                 className="peer sr-only"
               />
-              <span className="flex h-[15px] w-[15px] items-center justify-center rounded-[4px] border border-[#3a414c] bg-panel-3 text-transparent transition-colors peer-checked:border-accent peer-checked:bg-accent peer-checked:text-white peer-disabled:opacity-40">
+              <span className="flex h-[15px] w-[15px] items-center justify-center rounded-[4px] border border-line bg-panel-3 text-transparent transition-colors peer-checked:border-accent peer-checked:bg-accent peer-checked:text-paper peer-disabled:opacity-40">
                 <Check size={11} strokeWidth={3} />
               </span>{t.createSubfolder}</label>
 
-            <label className="flex cursor-pointer items-center gap-2.5 text-[12.5px] text-[#dfe4ea]">
+            <label className="flex cursor-pointer items-center gap-2.5 text-[12.5px] text-fg-hi">
               <input
                 type="checkbox"
                 checked={start}
                 onChange={(e) => setStart(e.target.checked)}
                 className="peer sr-only"
               />
-              <span className="flex h-[15px] w-[15px] items-center justify-center rounded-[4px] border border-[#3a414c] bg-panel-3 text-transparent transition-colors peer-checked:border-accent peer-checked:bg-accent peer-checked:text-white">
+              <span className="flex h-[15px] w-[15px] items-center justify-center rounded-[4px] border border-line bg-panel-3 text-transparent transition-colors peer-checked:border-accent peer-checked:bg-accent peer-checked:text-paper">
                 <Check size={11} strokeWidth={3} />
               </span>{t.startTorrent}</label>
 
@@ -542,7 +547,7 @@ export function AddTorrentModal() {
               <dl className="space-y-1.5 text-[11.5px]">
                 <div className="flex justify-between gap-3">
                   <dt className="text-[var(--text-faint)]">{t.colSize}</dt>
-                  <dd className="tabular-nums text-[#dfe4ea]">{formatBytes(preview.totalSize)}</dd>
+                  <dd className="tabular-nums text-fg-hi">{formatBytes(preview.totalSize)}</dd>
                 </div>
                 <div className="flex justify-between gap-3">
                   <dt className="text-[var(--text-faint)]">{t.selectedSize}</dt>
@@ -550,7 +555,7 @@ export function AddTorrentModal() {
                 </div>
                 <div className="flex justify-between gap-3">
                   <dt className="text-[var(--text-faint)]">{t.filesCount}</dt>
-                  <dd className="tabular-nums text-[#dfe4ea]">{preview.files.length}</dd>
+                  <dd className="tabular-nums text-fg-hi">{preview.files.length}</dd>
                 </div>
                 <div className="flex justify-between gap-3">
                   <dt className="text-[var(--text-faint)]">{t.hashV1}</dt>
@@ -566,11 +571,11 @@ export function AddTorrentModal() {
           <div className="flex min-w-0 flex-1 flex-col">
             <div className="flex items-center gap-2 border-b border-line px-4 py-2.5">
               <button
-                className="rounded-md border border-line bg-panel-3 px-2.5 py-1 text-[11.5px] font-medium text-[#dfe4ea] transition-colors hover:border-accent/45 hover:bg-panel-2 hover:text-white"
+                className="rounded-md border border-line bg-panel-3 px-2.5 py-1 text-[11.5px] font-medium text-fg-hi transition-colors hover:border-accent/45 hover:bg-row-hover hover:text-paper"
                 onClick={() => preview && setSelected(new Set(preview.files.map((f) => f.index)))}
               >{t.selectAll}</button>
               <button
-                className="rounded-md border border-line bg-panel-3 px-2.5 py-1 text-[11.5px] font-medium text-[#dfe4ea] transition-colors hover:border-accent/45 hover:bg-panel-2 hover:text-white"
+                className="rounded-md border border-line bg-panel-3 px-2.5 py-1 text-[11.5px] font-medium text-fg-hi transition-colors hover:border-accent/45 hover:bg-row-hover hover:text-paper"
                 onClick={() => setSelected(new Set())}
               >{t.selectNone}</button>
               <div className="relative ml-auto w-[180px]">
@@ -584,7 +589,7 @@ export function AddTorrentModal() {
                 />
               </div>
             </div>
-            <div className="flex items-center border-b border-line bg-panel-2/80 pl-3 pr-8 py-2 text-[11.5px] font-semibold text-[#dfe4ea]">
+            <div className="flex items-center border-b border-line bg-panel-2/80 pl-3 pr-8 py-2 text-[11.5px] font-semibold text-fg-hi">
               <span className="min-w-0 flex-1">{t.nameCol}</span>
               <span className="w-[80px] shrink-0 text-right">{t.sizeCol}</span>
             </div>

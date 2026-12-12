@@ -34,7 +34,10 @@ export interface PluginUiContribution {
   pluginId: string;
   id: string;
   slot: string;
+  /** Nome legado (compat) OU caminho de asset dentro do pacote do plugin (ex.: "ui/icon.svg"). */
   icon: string;
+  /** Data URI resolvida pelo host quando `icon` é um asset do pacote. */
+  iconUrl?: string;
   label: string;
   /** como o botão se destaca: '' | 'active' (azul) | 'alert' (âmbar) | 'danger' (vermelho) */
   state: string;
@@ -74,6 +77,7 @@ export const pluginsApi = {
   root: () => invoke<string>('plugins_root'),
   openDir: () => invoke<void>('plugins_open_dir'),
   bundle: (id: string) => invoke<string>('plugin_bundle', { id }),
+  resolveIcon: (id: string, icon: string) => invoke<string>('plugin_resolve_icon', { id, icon }),
   call: (pluginId: string, method: string, args?: unknown) =>
     invoke<unknown>('plugin_call', { pluginId, method, args: args ?? null }),
   logs: () => invoke<PluginLogLine[]>('plugins_logs'),

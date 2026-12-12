@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { engineApi, isDesktop } from '../lib/engine';
 import { defaultLocale, getMessages, setCurrentLocale, t, type Locale } from '../i18n';
+import { applyTheme, defaultTheme, normalizeTheme, type Theme } from '../lib/theme';
 import type {
   EngineStatus,
   FilterId,
@@ -14,6 +15,7 @@ import type {
 } from '../lib/types';
 
 export const defaultSettings: Settings = {
+  version: 5,
   downloadDir: '',
   maxDownloadSpeed: 0,
   maxUploadSpeed: 0,
@@ -32,6 +34,11 @@ export const defaultSettings: Settings = {
   seedTimeLimitMinutes: 0,
   notifyOnComplete: true,
   onCompleteAction: 'none',
+  linkEnabled: false,
+  linkPort: 8765,
+  linkBindLan: false,
+  linkToken: '',
+  linkHttps: false,
 };
 
 /** Configurações de comportamento — só do frontend, salvas em localStorage. */
@@ -43,6 +50,7 @@ export interface UiSettings {
   leds: boolean; // matriz de LEDs na pilula de velocidade
   ledBrightness: number; // multiplicador 0..2 do brilho dos LEDs
   language: Locale; // idioma da interface ('en' | 'pt-BR')
+  theme: Theme; // 'system' segue o OS; 'dark'/'light' fixam o tema
 }
 
 export const defaultUi: UiSettings = {
@@ -53,6 +61,7 @@ export const defaultUi: UiSettings = {
   leds: true,
   ledBrightness: 1,
   language: defaultLocale,
+  theme: defaultTheme,
 };
 const UI_KEY = 'st.ui';
 
@@ -67,6 +76,7 @@ function loadUi(): UiSettings {
       const merged = { ...defaultUi, ...raw } as UiSettings;
       // Default is English. Only keep pt-BR when explicitly saved as pt-BR.
       merged.language = normalizeLocale((raw as { language?: unknown }).language);
+      merged.theme = normalizeTheme((raw as { theme?: unknown }).theme);
       return merged;
     }
   } catch {
@@ -230,6 +240,8 @@ export interface AppState extends SnapshotState {
   addModalOpen: boolean;
   /** Fonte (magnet ou .torrent) que o SO entregou e deve abrir já preenchida. */
   pendingSource: PendingSource | null;
+  /** Caminhos .torrent sobre a janela agora; acende o véu de soltar. */
+  dropPaths: string[] | null;
   settingsOpen: boolean;
   busy: boolean;
   error: string | null;
@@ -252,6 +264,7 @@ export interface AppState extends SnapshotState {
   // está visível e selecionado, e o store fica sem segunda fonte da seleção.
   pauseSelected: (ids: string[]) => Promise<void>;
   resumeSelected: (ids: string[]) => Promise<void>;
+  forceStartSelected: (ids: string[]) => Promise<void>;
   recheckSelected: (ids: string[]) => Promise<void>;
   removeSelected: (ids: string[], deleteFiles: boolean) => Promise<void>;
   addTagToSelected: (tag: string, ids: string[]) => Promise<void>;
@@ -287,6 +300,8 @@ export interface AppState extends SnapshotState {
   pickDownloadDir: () => Promise<string | null>;
   pauseTorrent: (id: string) => Promise<void>;
   resumeTorrent: (id: string) => Promise<void>;
+  /** Força o início ignorando a fila de downloads ativos. */
+  forceStartTorrent: (id: string) => Promise<void>;
   /** Recheca os arquivos no disco e mostra o que foi encontrado. */
   recheckTorrent: (id: string) => Promise<void>;
   removeTorrent: (id: string, deleteFiles?: boolean) => Promise<void>;
@@ -306,6 +321,8 @@ export interface AppState extends SnapshotState {
   restartEngine: () => Promise<void>;
   /** Aplica imediatamente as configurações que não exigem reiniciar o motor. */
   applyLiveSettings: (settings: Settings) => Promise<void>;
+  /** Limites globais da pílula de velocidade: aplica e reflete no instantâneo. */
+  setSpeedLimits: (download: number, upload: number) => Promise<void>;
   setError: (message: string) => void;
   dismissError: () => void;
   getSelectedTorrent: () => Torrent | undefined;
@@ -315,6 +332,9 @@ const initialUi = loadUi();
 setCurrentLocale(initialUi.language);
 if (typeof document !== 'undefined') {
   document.documentElement.lang = initialUi.language === 'pt-BR' ? 'pt-BR' : 'en';
+  // o tema vale antes do primeiro frame: index.html já adiantou o dele, e aqui
+  // ele passa a ter autoridade (o HTML só adianta quando há localStorage)
+  applyTheme(initialUi.theme);
 }
 
 const initialEngine: EngineStatus = isDesktop()
@@ -346,6 +366,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   search: '',
   addModalOpen: false,
   pendingSource: null,
+  dropPaths: null,
   settingsOpen: false,
   busy: false,
   error: null,
@@ -369,14 +390,23 @@ export const useAppStore = create<AppState>((set, get) => ({
       const stopSources = await engineApi.subscribePendingSources(() => {
         if (!disposed) void get().consumePendingSources();
       });
-      const stopDrop = await engineApi.onFilesDropped(async (paths) => {
-        if (disposed) return;
-        try {
-          if ((await engineApi.pushSources(paths)).length > 0) await get().consumePendingSources();
-        } catch (err) {
-          set({ error: errorText(err) });
-        }
-      });
+      const stopDrop = await engineApi.onFileDrag(
+        (paths) => {
+          if (disposed) return;
+          // O véu só acende para o que o motor aceita: arrastar outra coisa não
+          // promete um efeito que não ia acontecer.
+          const torrents = paths?.filter((p) => p.toLowerCase().endsWith('.torrent'));
+          set({ dropPaths: torrents && torrents.length > 0 ? torrents : null });
+        },
+        async (paths) => {
+          if (disposed) return;
+          try {
+            if ((await engineApi.pushSources(paths)).length > 0) await get().consumePendingSources();
+          } catch (err) {
+            set({ error: errorText(err) });
+          }
+        },
+      );
 
       const stopAll = () => {
         stop();
@@ -587,6 +617,14 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 
+  forceStartTorrent: async (id) => {
+    try {
+      await engineApi.forceStart(id);
+    } catch (err) {
+      set({ error: errorText(err) });
+    }
+  },
+
   recheckTorrent: async (id) => {
     try {
       // Sem diálogo: a verificação aparece na própria lista (status
@@ -633,6 +671,17 @@ export const useAppStore = create<AppState>((set, get) => ({
     for (const id of ids) {
       try {
         await engineApi.resume(id);
+      } catch (err) {
+        set({ error: errorText(err) });
+        break;
+      }
+    }
+  },
+
+  forceStartSelected: async (ids) => {
+    for (const id of ids) {
+      try {
+        await engineApi.forceStart(id);
       } catch (err) {
         set({ error: errorText(err) });
         break;
@@ -748,7 +797,12 @@ export const useAppStore = create<AppState>((set, get) => ({
   requestRemoveMany: () => set({ removeManyOpen: true }),
 
   saveUi: (ui) => {
-    const next = { ...defaultUi, ...ui, language: normalizeLocale(ui.language) };
+    const next = {
+      ...defaultUi,
+      ...ui,
+      language: normalizeLocale(ui.language),
+      theme: normalizeTheme(ui.theme),
+    };
     try {
       localStorage.setItem(UI_KEY, JSON.stringify(next));
     } catch {
@@ -811,6 +865,19 @@ export const useAppStore = create<AppState>((set, get) => ({
     if (!isDesktop()) return;
     try {
       const snapshot = await engineApi.applyLiveSettings(settings.maxActiveDownloads);
+      set((state) => fromSnapshot(snapshot, state));
+    } catch (err) {
+      set({ error: errorText(err) });
+    }
+  },
+
+  setSpeedLimits: async (download, upload) => {
+    if (!isDesktop()) {
+      set({ error: t().settingsDesktopOnly });
+      return;
+    }
+    try {
+      const snapshot = await engineApi.setSpeedLimits(download, upload);
       set((state) => fromSnapshot(snapshot, state));
     } catch (err) {
       set({ error: errorText(err) });

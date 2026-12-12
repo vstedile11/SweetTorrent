@@ -1,77 +1,56 @@
-----CORREÇÕES-----
+# Roadmap — SweetTorrent 1.2.0
 
-Alta prioridade
-3.1 Snapshot de 1 s carrega a biblioteca inteira — engine.rs:662-724, lib.rs:147-151
+## Pontos para correções
 
-Cada tick clona o store completo, clona active, e monta um TorrentView por torrent com files: Vec<FileView>, trackers: Vec<TrackerView> e piece_map (engine.rs:311-316). Para 200 torrents com milhares de arquivos, isso é serialização + IPC + re-render de vários MB a cada segundo, mesmo sem nada mudar.
+### Motor (fork do librqbit)
 
-Não é bug de correção, é teto de escala. Um cliente real (qBittorrent com 500 torrents) vai engasgar aqui.
+**`check_piece` roda dentro da seção de gravação**
+`src-tauri/vendor/librqbit/src/torrent_state/live/mod.rs` → `write_to_disk`:
+quando a peça fica completa, o hash é conferido relendo a peça inteira em disco
+**antes** de liberar a trava da peça, e a semáfora de blocking tem 8 permissões
+por padrão. Mover a verificação para um spawn próprio libera a peça e as outras
+gravações no meio-tempo. Ficou de fora por não haver teste de regressão para o
+caminho de falha.
 
-3.2 unwrap() em RwLock no Guardian — guardian.rs:131,137,143,156,174,190,258,266,278,297,327,340,444,452
+**Janela de requisição por peer**
+`peer_connection.rs`: `max_request_window` = 128 chunks (2 MB com peças de
+16 KiB). Em enlace rápido com RTT alto o peer espera o "have" antes de pedir
+mais; 256–512 costuma subir a taxa. Precisa de medição antes de mudar.
 
-Se qualquer thread der panic segurando um desses locks, todos os locks ficam envenenados e toda chamada seguinte do Guardian vira panic — inclusive o caminho que deveria proteger o usuário. Num componente de segurança, isso é o pior lugar para ter unwrap().
+**Número de peers por torrent**
+O padrão do app é 500 (`DEFAULT_PEERS_PER_TORRENT`); o librqbit sozinho usa
+128. Vale estudar limite por tipo de rede (ex.: menos em proxy).
 
-3.3 Sem CSP real — tauri.conf.json
+### App
 
-"csp": null,
-"dangerousDisableAssetCspModification": ["style-src", "script-src"]
-O app carrega só assets locais, então o risco imediato é baixo — mas é a única camada que sobra se algo conseguir injetar HTML no webview principal. Custa pouco fechar.
+**`npm run tauri dev` e a pasta de plugins**
+Em desenvolvimento a pasta lida é a do projeto (`plugins/`), então instalar
+pela loja grava no repositório. É intencional e documentado no `PLUGINS.md`;
+cuidado ao commitar.
 
-Média prioridade
-3.4 plugin_call aceita plugin_id do webview — plugins/commands.rs:56-69
+## Funcionalidades novas (candidatas)
 
-O comentário diz "nunca de um argumento controlado pelo plugin", e isso é verdade para o plugin. Mas o webview principal (código confiável do app) pode chamar plugin_call("qualquer-id", "torrents.remove", ...) e as permissões conferidas serão as daquele plugin. Não é bypass — require() valida —, mas o modelo de confiança depende de "o webview principal nunca é comprometido". Vale registrar isso explicitamente no PLUGINS.md (se ainda não está) e, se quiser endurecer, amarrar plugin_id ao frame de origem real.
+- **Streaming de vídeo**: o fork já tem `torrent_state/streaming.rs` e o
+  `AcquireRequest` prioriza as peças do stream. Falta a interface: escolher um
+  arquivo de vídeo e abrir num player local.
+- **IP Guardian**: modo por horário/perfil de rede (o plugin já expõe
+  adaptadores; falta automação no host).
+- **Whats new**: usar as notas da release no modal de atualização.
 
-3.5 Magnet com prefixo em maiúsculas é rejeitado — sources.rs:42-57
+## Feito em 1.2.0
 
-strip_prefix("btih:") e strip_prefix("btmh:") são case-sensitive. magnet:?xt=urn:BTIH:... (comum em links colados de sites/agregadores) passa no is_magnet? Não — cai no false e o "abrir com" ignora silenciosamente. Validação de magnet também está duplicada em engine.rs (add_magnet), então corrigir exige tocar nos dois lugares.
-
-3.6 added_at instável para torrents sem entrada no store — engine.rs:967
-
-entry.map(...).unwrap_or_else(now_ms) faz um torrent sem StoreEntry receber now_ms() a cada snapshot. Como a lista ordena por added_at desc (engine.rs:714), esse torrent fica pulando para o topo eternamente. Fallback estável (0 ou handle.id()) resolve.
-
-3.7 Reiniciar o motor para mudanças de configuração
-
-Ligar/desligar o Guardian e várias opções de rede exigem restart completo (engine.rs:472, commands.rs:103-136). O código novo-derruba-o-velho é correto (se falhar, o antigo continua), mas o usuário vê todos os torrents caírem por alguns segundos. Aceitável hoje; vira atrito com muitos torrents.
-
-Baixa prioridade
-3.8 ratio = uploaded / bytes existentes, não uploaded/downloaded (engine.rs:918-922). Em torrents com dados pré-existentes (recheck), o número engana.
-3.9 seeds.total/tcp/utp fixos em 0/None (engine.rs:948-960) — o motor não expõe, a UI mostra zeros que parecem dado real.
-3.10 remove remove do store pela string crua (engine.rs:1558). Hoje a UI sempre manda o hex minúsculo, então funciona; um chamador com base32/maiúsculas deixa entrada fantasma no store.json.
-3.11 sources.rs dedupe_key faz to_lowercase() no caminho inteiro (sources.rs:29-31) — no Linux, dois arquivos que só diferem por caixa colapsam no mesmo torrent.
-
-
------MELHORIAS-----
-
-## Tier 1 — o que um usuário sente falta na primeira semana
-
-*Feito em 1.1.0: itens 1 a 5 (multi-seleção, regras de semeadura, mover dados + exportar .torrent, notificação/ação ao concluir e bandeja completa).*
-
-[X] - 1. **Multi-seleção e ações em lote.** Hoje a lista é single-select (`selectedId`). Ctrl/Shift + barra contextual (pausar, retomar, remover, etiquetar, verificar) é o que mais dói quando a biblioteca passa de ~30 torrents. É também pré-requisito para quase todo o resto.
-[X] - 2. **Regras de semeadura.** Não existe meta de ratio nem limite de tempo — só limite global de velocidade. O básico: "parar ao atingir ratio X", "parar após Y horas semeando", com opção global e override por torrent. Isso é o que transforma o app em cliente de uso contínuo (senão você semeia para sempre ou para na mão).
-[X] - 3. **Mover dados + exportar `.torrent`.** Não há comando para mudar a pasta de destino de um torrent já adicionado, nem para salvar o `.torrent` de volta no disco. São duas operações triviais no qBittorrent e ausentes aqui hoje.
-[X] - 4. **Notificação de conclusão + ação ao concluir.** Não há nenhuma notificação de sistema (o plugin do Guardian tem canal, mas o app não notifica download pronto). Junto vem o clássico: ao concluir, abrir a pasta / dormir / desligar / fechar o app.
-[X] - 5. **Bandeja à altura.** O menu tem só "Abrir" e "Sair", com strings **hardcoded em PT** — destoa de todo o resto i18n-first. Um menu com "Pausar tudo / Retomar tudo", velocidade atual e limites resolveria a operação em segundo plano.
-
-## Tier 2 — potência e conforto
-
-6. **Agendador / limites alternativos** ("modo tartaruga" por faixa de horário e dia da semana).
-7. **Pasta monitorada** (auto-adiciona `.torrent`/magnet que aparecer nela) — barato e muito útil.
-8. **Estatísticas vitalícias** e gráfico persistente; hoje o gráfico e os totais são da sessão.
-9. **Atalhos globais** (Ctrl+F busca, Espaço pausa, Del remove, Ctrl+N adicionar) — há só handlers locais de modal.
-10. **Backup/restauração de configurações** e **importar lista do qBittorrent/Transmission** (export JSON/`magnet:` em lote). Migração é o maior atrito para trocar de cliente.
-11. **Teste de porta/NAT + diagnóstico** ("sua porta está acessível? DHT quantos nós?") — ajuda a explicar velocidade baixa sem abrir issue.
-
-## Tier 3 — diferencial
-
-12. **Criar `.torrent`** (pasta/arquivo, trackers, tamanho de peça).
-13. **RSS com filtros** de auto-download.
-14. **Busca integrada** — e aqui o encaixe é elegante: provedores de busca como *plugins* no mesmo sandbox que você já construiu.
-15. **Web UI / acesso remoto** (grande, mas é o que falta para "completo" de verdade).
-
-## Ajustes de manutenção que valem junto
-
-- **i18n residual**: a descrição da associação de arquivo no `tauri.conf.json` (`"Arquivo de torrent"`) é o último texto fixo em PT.
-- **Log viewer / "abrir pasta de logs"** nas configurações — hoje erro do motor some no console.
-- **Limite de velocidade por torrent**: o librqbit não expõe rate limit por torrent; daria para fazer throttle no app, mas é caro e arriscado. Eu deixaria explicitamente fora do curto prazo e manteria só global + prioridade de fila.
-- **Snapshot de 1 s** com a janela escondida na bandeja: vale um intervalo adaptativo para não gastar CPU à toa.
+- Sair pela bandeja **grava o store** antes de encerrar. Era o caminho normal de
+  saída (fechar a janela só esconde) e tudo que estava só na memória — pausa,
+  tags, regras de semeadura — ia embora sem aviso.
+- Atualização instalada é a que a pílula mostrou: o clique não refaz a consulta.
+- Escolha de peça **rarity-first** para as primeiras conexões do torrent
+  (`RAREST_PEERS`), sem montar um `Vec` com a fila inteira por pedido.
+- Store em memória sobreposto pelo que está **em gravação**
+  (`Engine::in_flight`): pausa, regras e tags não se perdem mais na janela do
+  `persist`.
+- Limite de tempo de semeadura conta o minuto **em andamento**, não só o que já
+  foi gravado.
+- SweetTorrent Link (servidor web local com senha, HTTP/HTTPS).
+- Tema claro/escuro/sistema; arrastar-e-soltar com pré-visualização.
+- Reparo do encoding duplicado (UTF-8 de um arquivo lido como cp1252 e regravado)
+  que corrompeu comentários, textos com acento e o teste de URL local de arquivos.

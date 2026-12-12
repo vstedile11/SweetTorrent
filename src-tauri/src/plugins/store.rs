@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{PluginInfo, Plugins};
 
+use crate::locale::tr;
+
 const OWNER: &str = "vstedile11";
 const REPO: &str = "SweetTorrent-plugins";
 const BRANCH: &str = "main";
@@ -113,7 +115,7 @@ fn client() -> Result<&'static reqwest::Client, String> {
         .user_agent(format!("SweetTorrent/{}", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(20))
         .build()
-        .map_err(|err| format!("não consegui criar o cliente HTTP: {err}"))?;
+        .map_err(|err| trf!("could not create the HTTP client: {err}", "não consegui criar o cliente HTTP: {err}"))?;
     Ok(CLIENT.get_or_init(|| built))
 }
 
@@ -137,13 +139,13 @@ async fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
 async fn fetch_index() -> Result<Index, String> {
     let url = index_url();
     let bytes = get_bytes(&url).await.map_err(|err| {
-        format!("não consegui carregar a loja de plugins ({err}) — verifique a conexão")
+        trf!("could not load the plugin store ({err}) — check your connection", "não consegui carregar a loja de plugins ({err}) — verifique a conexão")
     })?;
     let index: Index = serde_json::from_slice(&bytes)
-        .map_err(|err| format!("o catálogo da loja está em formato inválido: {err}"))?;
+        .map_err(|err| trf!("the store catalog has an invalid format: {err}", "o catálogo da loja está em formato inválido: {err}"))?;
     if index.schema != 1 {
-        return Err(format!(
-            "o catálogo da loja usa o formato {}, mas este app entende o 1",
+        return Err(trf!(
+            "the store catalog uses format {}, but this app understands format 1", "o catálogo da loja usa o formato {}, mas este app entende o 1",
             index.schema
         ));
     }
@@ -183,14 +185,14 @@ fn remote_is_newer(remote: &str, local: Option<&str>) -> bool {
 /// Ids da loja viram nome de pasta: nada de ponto, barra ou acento.
 fn validate_store_id(id: &str) -> Result<(), String> {
     if id.is_empty() || id.len() > 64 {
-        return Err("o catálogo tem um plugin com id vazio ou longo demais".to_string());
+        return Err(tr("the catalog has a plugin with an empty or too long id", "o catálogo tem um plugin com id vazio ou longo demais").to_string());
     }
     let valid = id
         .chars()
         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_'));
     if !valid {
-        return Err(format!(
-            "o catálogo tem um id inválido (\"{id}\"); use minúsculas, números, hífen e sublinhado"
+        return Err(trf!(
+            "the catalog has an invalid id (\"{id}\"); use lowercase letters, numbers, hyphen and underscore", "o catálogo tem um id inválido (\"{id}\"); use minúsculas, números, hífen e sublinhado"
         ));
     }
     Ok(())
@@ -200,20 +202,20 @@ fn validate_store_id(id: &str) -> Result<(), String> {
 fn validate_rel_path(raw: &str) -> Result<PathBuf, String> {
     let text = raw.trim();
     if text.is_empty() || text.len() > 200 {
-        return Err("o catálogo tem um caminho de arquivo vazio ou longo demais".to_string());
+        return Err(tr("the catalog has an empty or too long file path", "o catálogo tem um caminho de arquivo vazio ou longo demais").to_string());
     }
     if text.starts_with('/') || text.contains('\\') || text.contains(':') {
-        return Err(format!("o catálogo tem um caminho inválido: {text}"));
+        return Err(trf!("the catalog has an invalid path: {text}", "o catálogo tem um caminho inválido: {text}"));
     }
     let mut path = PathBuf::new();
     for part in Path::new(text).components() {
         match part {
             Component::Normal(part) => path.push(part),
-            _ => return Err(format!("o catálogo tem um caminho inválido: {text}")),
+            _ => return Err(trf!("the catalog has an invalid path: {text}", "o catálogo tem um caminho inválido: {text}")),
         }
     }
     if path.as_os_str().is_empty() {
-        return Err(format!("o catálogo tem um caminho inválido: {text}"));
+        return Err(trf!("the catalog has an invalid path: {text}", "o catálogo tem um caminho inválido: {text}"));
     }
     Ok(path)
 }
@@ -221,18 +223,18 @@ fn validate_rel_path(raw: &str) -> Result<PathBuf, String> {
 fn validate_entry(entry: &Entry) -> Result<(), String> {
     validate_store_id(&entry.id)?;
     if entry.version.trim().is_empty() {
-        return Err(format!("\"{}\" está sem versão no catálogo", entry.id));
+        return Err(trf!("\"{}\" has no version in the catalog", "\"{}\" está sem versão no catálogo", entry.id));
     }
     if entry.files.is_empty() {
-        return Err(format!("\"{}\" não lista arquivos no catálogo", entry.id));
+        return Err(trf!("\"{}\" lists no files in the catalog", "\"{}\" não lista arquivos no catálogo", entry.id));
     }
     if entry.files.len() > MAX_FILES {
-        return Err(format!("\"{}\" tem arquivos demais no catálogo", entry.id));
+        return Err(trf!("\"{}\" has too many files in the catalog", "\"{}\" tem arquivos demais no catálogo", entry.id));
     }
     let expected = format!("plugins/{}", entry.id);
     if entry.dir != expected {
-        return Err(format!(
-            "\"{}\" aponta para a pasta \"{}\"; o esperado é \"{expected}\"",
+        return Err(trf!(
+            "\"{}\" points to folder \"{}\"; expected \"{expected}\"", "\"{}\" aponta para a pasta \"{}\"; o esperado é \"{expected}\"",
             entry.id, entry.dir
         ));
     }
@@ -297,7 +299,7 @@ pub async fn install(plugins: &Plugins, id: &str) -> Result<Vec<PluginInfo>, Str
         .plugins
         .into_iter()
         .find(|entry| entry.id == id)
-        .ok_or_else(|| format!("o plugin \"{id}\" não está na loja"))?;
+        .ok_or_else(|| trf!("plugin \"{id}\" is not in the store", "o plugin \"{id}\" não está na loja"))?;
     validate_entry(&entry)?;
     install_into(plugins.root(), &entry).await?;
     plugins.reload();
@@ -311,7 +313,7 @@ async fn install_into(root: &Path, entry: &Entry) -> Result<(), String> {
 
     remove_with_retry(&staging).await;
     std::fs::create_dir_all(&staging)
-        .map_err(|err| format!("não consegui criar a pasta temporária: {err}"))?;
+        .map_err(|err| trf!("could not create the temporary folder: {err}", "não consegui criar a pasta temporária: {err}"))?;
 
     if let Err(err) = download_files(&staging, entry).await {
         remove_with_retry(&staging).await;
@@ -326,7 +328,7 @@ async fn install_into(root: &Path, entry: &Entry) -> Result<(), String> {
     if had_old {
         rename_with_retry(&target, &backup)
             .await
-            .map_err(|err| format!("não consegui substituir a versão instalada: {err}"))?;
+            .map_err(|err| trf!("could not replace the installed version: {err}", "não consegui substituir a versão instalada: {err}"))?;
     }
 
     let activated = match rename_with_retry(&staging, &target).await {
@@ -342,8 +344,8 @@ async fn install_into(root: &Path, entry: &Entry) -> Result<(), String> {
                 }
                 Err(copy_err) => {
                     remove_with_retry(&target).await;
-                    Err(format!(
-                        "não consegui ativar a nova versão: {rename_err}; a cópia direta também falhou: {copy_err}"
+                    Err(trf!(
+                        "could not activate the new version: {rename_err}; copying it directly failed too: {copy_err}", "não consegui ativar a nova versão: {rename_err}; a cópia direta também falhou: {copy_err}"
                     ))
                 }
             }
@@ -404,7 +406,7 @@ async fn copy_tree_with_retry(from: &Path, to: &Path) -> std::io::Result<()> {
             }
         }
     }
-    Err(last.unwrap_or_else(|| std::io::Error::other("cópia falhou sem erro")))
+    Err(last.unwrap_or_else(|| std::io::Error::other(tr("the copy failed without an error", "cópia falhou sem erro"))))
 }
 
 async fn remove_with_retry(path: &Path) {
@@ -457,7 +459,7 @@ async fn download_files(staging: &Path, entry: &Entry) -> Result<(), String> {
             .map_err(|err| format!("baixando \"{file}\" de {url}: {err}"))?;
 
         if bytes.len() > MAX_FILE_BYTES {
-            return Err(format!("\"{file}\" é grande demais para um plugin"));
+            return Err(trf!("\"{file}\" is too large for a plugin", "\"{file}\" é grande demais para um plugin"));
         }
         total += bytes.len();
         if total > MAX_TOTAL_BYTES {
@@ -467,20 +469,20 @@ async fn download_files(staging: &Path, entry: &Entry) -> Result<(), String> {
         let destination = staging.join(&relative);
         if let Some(parent) = destination.parent() {
             std::fs::create_dir_all(parent)
-                .map_err(|err| format!("não consegui criar \"{}\": {err}", parent.display()))?;
+                .map_err(|err| trf!("could not create \"{}\": {err}", "não consegui criar \"{}\": {err}", parent.display()))?;
         }
         std::fs::write(&destination, &bytes)
-            .map_err(|err| format!("não consegui escrever \"{file}\": {err}"))?;
+            .map_err(|err| trf!("could not write \"{file}\": {err}", "não consegui escrever \"{file}\": {err}"))?;
     }
 
     let manifest_path = staging.join("plugin.json");
     if !manifest_path.is_file() {
-        return Err("o plugin baixado não tem plugin.json".to_string());
+        return Err(tr("the downloaded plugin has no plugin.json", "o plugin baixado não tem plugin.json").to_string());
     }
     let (manifest, _) = super::read_manifest(&manifest_path)?;
     if manifest.id != entry.id {
-        return Err(format!(
-            "o manifesto diz \"{}\", mas o catálogo diz \"{}\"",
+        return Err(trf!(
+            "the manifest says \"{}\", but the catalog says \"{}\"", "o manifesto diz \"{}\", mas o catálogo diz \"{}\"",
             manifest.id, entry.id
         ));
     }

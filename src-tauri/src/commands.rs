@@ -8,6 +8,7 @@ use crate::engine::{
     TorrentPreview, TorrentView,
 };
 use crate::sources::{parse_sources, TorrentSource};
+use crate::locale::tr;
 
 #[derive(serde::Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -29,6 +30,29 @@ pub async fn set_language(app: AppHandle, locale: String) {
     crate::locale::set(&locale);
     crate::tray::localize(&app);
     emit_snapshot(&app).await;
+}
+
+/// Tema resolvido ('dark' | 'light') para o que o React não pinta: a cor de
+/// fundo da janela (o WebView2 mostra isso antes do primeiro frame e em
+/// redimensionamento) e o `prefers-color-scheme` que os plugins herdam.
+/// A janela é sem moldura, então não há barra nativa a recolorir.
+#[tauri::command]
+pub fn set_theme(app: AppHandle, theme: String) {
+    let light = theme == "light";
+    let native = if light {
+        tauri::Theme::Light
+    } else {
+        tauri::Theme::Dark
+    };
+    let background = if light {
+        tauri::window::Color(233, 235, 242, 255)
+    } else {
+        tauri::window::Color(11, 13, 17, 255)
+    };
+    for window in app.webview_windows().values() {
+        let _ = window.set_theme(Some(native));
+        let _ = window.set_background_color(Some(background));
+    }
 }
 
 /// A janela nasce oculta para o WebView2 não piscar branco. O frontend chama
@@ -157,6 +181,14 @@ impl AppState {
         Ok(self.snapshot().await)
     }
 
+    /// Reinicia o motor mantendo as configurações salvas.
+    ///
+    /// A ordem importa: o motor antigo **para antes** de o novo abrir. Os
+    /// dois escrevem na mesma pasta de sessão (persistência, fastresume,
+    /// `.torrent` salvos) e no mesmo store; com o novo subindo primeiro, eles
+    /// conviviam por mais de um segundo e podiam ler um estado pela metade.
+    /// Se o motor novo não subir, o antigo é reaberto — sair do motor para
+    /// não ter motor nenhum é pior do que o motivo do restart.
     pub async fn restart_engine(&self, app: &tauri::AppHandle) -> Result<u16, String> {
         let _guard = self.lifecycle.lock().await;
         let current = self.engine().await;
@@ -165,19 +197,36 @@ impl AppState {
             None => self.settings.read().await.clone(),
         };
 
-        let fresh = Engine::init(app, settings).await.map_err(|err| {
-            let text = format!("{err:#}");
-            tracing::error!("falha ao reiniciar o motor: {text}");
-            text
-        })?;
-        let port = fresh.port().await;
-
-        *self.engine.write().await = Some(Arc::new(fresh));
-        *self.startup_error.write().await = None;
         if let Some(old) = current {
             old.shutdown().await;
+            *self.engine.write().await = None;
         }
-        Ok(port)
+
+        match Engine::init(app, settings.clone()).await {
+            Ok(fresh) => {
+                let port = fresh.port().await;
+                self.set_engine(Arc::new(fresh)).await;
+                Ok(port)
+            }
+            Err(err) => {
+                let text = format!("{err:#}");
+                tracing::error!("falha ao reiniciar o motor: {text}");
+                match Engine::init(app, settings).await {
+                    Ok(fallback) => {
+                        tracing::warn!("motor antigo reaberto com as configurações anteriores");
+                        *self.startup_error.write().await = Some(text.clone());
+                        self.set_engine(Arc::new(fallback)).await;
+                        Err(text)
+                    }
+                    Err(again) => {
+                        let combined = format!("{text}; ao reabrir: {again:#}");
+                        tracing::error!("motor não voltou: {combined}");
+                        *self.startup_error.write().await = Some(combined.clone());
+                        Err(combined)
+                    }
+                }
+            }
+        }
     }
 
     pub async fn set_engine(&self, engine: Arc<Engine>) {
@@ -187,6 +236,12 @@ impl AppState {
 
     pub async fn engine(&self) -> Option<Arc<Engine>> {
         self.engine.read().await.clone()
+    }
+
+    /// Mesmo que `engine()`, mas sem `await`: existe para a saída do app, onde
+    /// o runtime pode já estar sendo desmontado e uma tarefa nunca mais roda.
+    pub fn engine_now(&self) -> Option<Arc<Engine>> {
+        self.engine.blocking_read().clone()
     }
 
     pub async fn snapshot(&self) -> Snapshot {
@@ -226,7 +281,7 @@ async fn engine_or_err(state: &AppState) -> Result<Arc<Engine>, String> {
     state
         .engine()
         .await
-        .ok_or_else(|| "o motor de torrents ainda não está pronto".to_string())
+        .ok_or_else(|| tr("the torrent engine is not ready yet", "o motor de torrents ainda não está pronto").to_string())
 }
 
 #[tauri::command]
@@ -349,6 +404,18 @@ pub async fn resume_torrent(
 }
 
 #[tauri::command]
+pub async fn force_start_torrent(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    info_hash: String,
+) -> Result<(), String> {
+    let engine = engine_or_err(&state).await?;
+    engine.force_start(&info_hash).await.map_err(message)?;
+    emit_snapshot(&app).await;
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn remove_torrent(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -442,6 +509,7 @@ pub async fn export_torrent(
 pub async fn save_settings(
     app: AppHandle,
     state: State<'_, AppState>,
+    link: State<'_, crate::link::LinkManager>,
     settings: Settings,
     restart: Option<bool>,
 ) -> Result<Snapshot, String> {
@@ -453,11 +521,17 @@ pub async fn save_settings(
         state
             .restart_engine(&app)
             .await
-            .map_err(|err| format!("configurações salvas, mas o motor não reiniciou: {err}"))?;
+            .map_err(|err| {
+                trf!(
+                    "settings saved, but the engine did not restart: {err}",
+                    "configurações salvas, mas o motor não reiniciou: {err}"
+                )
+            })?;
     }
     let close_to_tray = saved.close_to_tray;
-    *state.settings.write().await = saved;
+    *state.settings.write().await = saved.clone();
     state.sync_tray_setting(close_to_tray).await;
+    let _ = link.apply(app.clone(), &saved).await;
     let snapshot = state.snapshot().await;
     emit_snapshot(&app).await;
     Ok(snapshot)
@@ -482,9 +556,32 @@ pub async fn apply_live_settings(
     Ok(snapshot)
 }
 
+/// Limites globais aplicados na hora, pela pílula de velocidade da barra.
+/// `None` deixa o outro sentido como está — a UI manda os dois de uma vez.
+#[tauri::command]
+pub async fn set_speed_limits(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    download: Option<u32>,
+    upload: Option<u32>,
+) -> Result<Snapshot, String> {
+    let snapshot = state.set_speed_limits(download, upload).await?;
+    emit_snapshot(&app).await;
+    Ok(snapshot)
+}
+
 #[tauri::command]
 pub async fn open_external_url(url: String) -> Result<(), String> {
     tauri_plugin_opener::open_url(url, None::<&str>).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_link_status(
+    state: State<'_, AppState>,
+    link: State<'_, crate::link::LinkManager>,
+) -> Result<crate::link::LinkStatus, String> {
+    let settings = state.settings.read().await.clone();
+    Ok(link.status(&settings).await)
 }
 
 #[tauri::command]

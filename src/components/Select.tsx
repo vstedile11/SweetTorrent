@@ -135,7 +135,7 @@ export function Select({
         aria-haspopup='listbox'
         aria-label={ariaLabel}
         className={`input flex items-center justify-between gap-2 text-left ${
-          open ? 'border-[rgba(167,139,250,0.55)]' : ''
+          open ? 'border-[color-mix(in_srgb,var(--accent)_55%,transparent)]' : ''
         } ${className}`}
         onClick={() => (open ? setOpen(false) : openMenu())}
         onKeyDown={onKeyDown}
@@ -168,7 +168,7 @@ export function Select({
                   role='option'
                   aria-selected={option.value === value}
                   className={`flex w-full items-center justify-between gap-2 rounded-[7px] px-2.5 py-[7px] text-left text-[12px] transition-colors ${
-                    index === active ? 'bg-panel-3 text-white' : 'text-[var(--text-muted)]'
+                    index === active ? 'bg-panel-3 text-paper' : 'text-[var(--text-muted)]'
                   }`}
                   onPointerEnter={() => setActive(index)}
                   onClick={() => pick(option.value)}

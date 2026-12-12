@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Bell, X } from 'lucide-react';
+import { useT } from '../i18n/useT';
 
 export interface Toast {
   id: number;
@@ -25,6 +26,7 @@ export function PluginToasts({ items, onDismiss }: { items: Toast[]; onDismiss: 
 }
 
 function ToastCard({ toast, onDismiss }: { toast: Toast; onDismiss: (id: number) => void }) {
+  const t = useT();
   const [leaving, setLeaving] = useState(false);
 
   useEffect(() => {
@@ -49,14 +51,14 @@ function ToastCard({ toast, onDismiss }: { toast: Toast; onDismiss: (id: number)
         <Bell size={12} />
       </span>
       <div className='min-w-0 flex-1'>
-        <div className='text-[12.5px] font-medium text-white'>{toast.title}</div>
+        <div className='text-[12.5px] font-medium text-paper'>{toast.title}</div>
         {toast.body ? (
           <div className='mt-0.5 whitespace-pre-line text-[11.5px] leading-relaxed text-[var(--text-muted)]'>
             {toast.body}
           </div>
         ) : null}
       </div>
-      <button className='btn-icon !p-1' aria-label='Fechar aviso' onClick={() => setLeaving(true)}>
+      <button className='btn-icon !p-1' aria-label={t.closeNotice} onClick={() => setLeaving(true)}>
         <X size={12} />
       </button>
     </div>

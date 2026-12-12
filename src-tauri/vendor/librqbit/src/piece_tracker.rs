@@ -46,11 +46,12 @@ pub enum AcquireResult {
 }
 
 /// Parameters for acquiring a piece.
-pub struct AcquireRequest<'a, I, P, S>
+pub struct AcquireRequest<'a, I, P, S, R>
 where
     I: Iterator<Item = ValidPieceIndex>,
     P: Fn(ValidPieceIndex) -> bool,
     S: Fn(ValidPieceIndex) -> bool,
+    R: Fn(ValidPieceIndex) -> u8,
 {
     /// The peer requesting a piece.
     pub peer: PeerHandle,
@@ -66,7 +67,33 @@ where
     pub peer_has_piece: P,
     /// Returns true if the piece can be stolen (e.g., not locked for writing).
     pub can_steal: S,
+    /// Quantos peers têm cada peça — para escolher primeiro o que é raro.
+    /// `u8::MAX` desliga (segue a ordem da fila, como sempre foi).
+    pub piece_rarity: R,
 }
+
+/// Como a seleção de peças da fila é feita.
+///
+/// Antes: a primeira peça da fila que o peer tem, numa ordem **fixa**. Isso
+/// concentra quem entra no enxame sobre a mesma peça "da moda" — e essa é
+/// justamente a peça que os outros peers já estão pegando, então a peça rara
+/// fica sem quem a busque até o fim do torrent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PieceOrdering {
+    /// A ordem da fila, como está. É o que um peer novo usa.
+    Fifo,
+    /// Primeiro as peças mais raras que o peer tem; o resto segue na fila.
+    RarestFirst,
+}
+
+/// Quantas peças raras cada peer confere por vez. É só uma leitura do que ele
+/// anunciou no bitfield: barato, mas não precisa ser a fila inteira.
+const RAREST_CANDIDATES: usize = 64;
+
+/// Peers para os quais vale a pena procurar raridade: num enxame grande, as
+/// primeiras conexões vão pegar as peças raras e o resto pode seguir a fila —
+/// o passe O(fila) por peça adquirida fica caro demais se todos o fizessem.
+pub(crate) const RAREST_PEERS: usize = 16;
 
 /// Coordinates piece download state.
 ///
@@ -79,6 +106,8 @@ where
 pub struct PieceTracker {
     chunks: ChunkTracker,
     inflight: HashMap<ValidPieceIndex, InflightPiece>,
+    /// Ordem usada quando um peer pede uma peça da fila.
+    pub ordering: PieceOrdering,
 }
 
 impl PieceTracker {
@@ -89,6 +118,7 @@ impl PieceTracker {
         Self {
             chunks,
             inflight: HashMap::new(),
+            ordering: PieceOrdering::Fifo,
         }
     }
 
@@ -120,11 +150,12 @@ impl PieceTracker {
     ///
     /// If `Stolen` is returned, the caller MUST call `peers.on_steal()` to notify
     /// the old peer and update counters.
-    pub fn acquire_piece<I, P, S>(&mut self, mut req: AcquireRequest<I, P, S>) -> AcquireResult
+    pub fn acquire_piece<I, P, S, R>(&mut self, mut req: AcquireRequest<I, P, S, R>) -> AcquireResult
     where
         I: Iterator<Item = ValidPieceIndex>,
         P: Fn(ValidPieceIndex) -> bool,
         S: Fn(ValidPieceIndex) -> bool,
+        R: Fn(ValidPieceIndex) -> u8,
     {
         // 1. Try steal with 10x threshold (very slow peer)
         if let Some(result) = self.try_steal(&req, 10.0) {
@@ -142,17 +173,28 @@ impl PieceTracker {
             }
         }
 
-        // Then check naturally ordered queued pieces
+        // Then the queue: what's rarest first (a peer that just joined is who
+        // picks up what nobody else has), the rest in queue order.
+        //
         // Note: iter_queued_pieces only returns pieces in queue_pieces (not in-flight)
-        let queued: Vec<_> = self
-            .chunks
-            .iter_queued_pieces(req.file_priorities, req.file_infos)
-            .collect();
-
-        for piece in queued {
-            if (req.peer_has_piece)(piece) {
+        if self.ordering == PieceOrdering::RarestFirst {
+            let rarest = self.chunks.rarest_queued_pieces(
+                req.file_priorities,
+                req.file_infos,
+                &req.piece_rarity,
+                RAREST_CANDIDATES,
+            );
+            if let Some(piece) = rarest.into_iter().find(|piece| (req.peer_has_piece)(*piece)) {
                 return self.reserve_piece(piece, req.peer);
             }
+        }
+
+        if let Some(piece) = self.chunks.first_queued_piece(
+            req.file_priorities,
+            req.file_infos,
+            |piece| (req.peer_has_piece)(piece),
+        ) {
+            return self.reserve_piece(piece, req.peer);
         }
 
         // 3. Try steal with 3x threshold (moderately slow peer)
@@ -177,15 +219,16 @@ impl PieceTracker {
     }
 
     /// Try to steal a piece from a slower peer.
-    fn try_steal<I, P, S>(
+    fn try_steal<I, P, S, R>(
         &mut self,
-        req: &AcquireRequest<I, P, S>,
+        req: &AcquireRequest<I, P, S, R>,
         threshold: f64,
     ) -> Option<AcquireResult>
     where
         I: Iterator<Item = ValidPieceIndex>,
         P: Fn(ValidPieceIndex) -> bool,
         S: Fn(ValidPieceIndex) -> bool,
+        R: Fn(ValidPieceIndex) -> u8,
     {
         let my_avg = req.peer_avg_time?;
         let min_elapsed = Duration::from_secs_f64(my_avg.as_secs_f64() * threshold);
@@ -199,12 +242,11 @@ impl PieceTracker {
             .filter(|(p, _)| (req.peer_has_piece)(**p))
             .map(|(p, info)| (*p, info.peer, info.started.elapsed()))
             .filter(|(_, _, elapsed)| *elapsed >= min_elapsed)
+            // The lock check belongs in the filter: a piece being written can't be
+            // stolen, but that must not hide the others. Checking it after picking the
+            // slowest one returned None and abandoned the whole threshold.
+            .filter(|(p, _, _)| (req.can_steal)(*p))
             .max_by_key(|(_, _, elapsed)| *elapsed)?;
-
-        // Check can_steal (e.g., per_piece_lock)
-        if !(req.can_steal)(piece) {
-            return None;
-        }
 
         // Update ownership (piece stays in inflight, just changes owner)
         let info = self.inflight.get_mut(&piece)?;

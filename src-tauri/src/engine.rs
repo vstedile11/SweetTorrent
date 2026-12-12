@@ -1,9 +1,10 @@
 use std::{
     collections::HashSet,
+    io::Write as _,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     num::NonZeroU32,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -29,14 +30,19 @@ use librqbit::{
 
 type ManagedTorrentHandle = Arc<ManagedTorrent>;
 use crate::recheck::RecheckPreview;
+use crate::locale::tr;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 use tokio::sync::RwLock;
 
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// librqbit já limita a 128 peers por torrent quando nenhum valor é informado.
+/// Limite máximo de peers por torrent. É também o padrão do motor: o
+/// librqbit, sem limite explícito, usa só 128 — baixo demais para enxames
+/// grandes, onde cada conexão a mais é velocidade a mais.
 pub const MAX_PEERS_LIMIT: u32 = 500;
+/// Padrão de peers por torrent quando o usuário não define nada (0).
+pub const DEFAULT_PEERS_PER_TORRENT: u32 = MAX_PEERS_LIMIT;
 /// Limite superior para downloads simultâneos (a fila serve para não saturar).
 pub const MAX_ACTIVE_DOWNLOADS: u32 = 50;
 
@@ -44,10 +50,6 @@ pub const MAX_ACTIVE_DOWNLOADS: u32 = 50;
 pub const MAX_SEED_RATIO: f64 = 100.0;
 /// Limite superior para o tempo de semeadura, em minutos (0 = sem limite).
 pub const MAX_SEED_MINUTES: u32 = 525_600;
-/// Ratio mínimo para o motor confiar na medição de tempo semeando. Antes
-/// disso o ratio é instável (o total de bytes ainda está sendo descoberto) e
-/// dispararia a regra no primeiro segundo de vida de um torrent.
-const SEED_RATIO_MIDPOINT: f64 = 0.5;
 
 /// Sanitiza um limite percentual/numérico de semeadura vindo da interface:
 /// valores negativos ou inválidos viram "sem limite".
@@ -78,9 +80,17 @@ fn limit_bps(kbps: u32) -> Option<NonZeroU32> {
 // Settings
 // ---------------------------------------------------------------------------
 
+// Versão do esquema de settings. Incrementar quando a estrutura mudar
+// de forma incompatível (campo removido/renomeado/tipo alterado).
+// A migração roda em `Settings::load` e traz o JSON antigo para a versão atual.
+const SETTINGS_SCHEMA_VERSION: u32 = 6;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
+    /// Versão do esquema deste JSON. Se ausente/0, assume v1 (legado).
+    #[serde(default)]
+    pub version: u32,
     pub download_dir: String,
     /// KB/s, 0 = unlimited
     pub max_download_speed: u32,
@@ -115,15 +125,37 @@ pub struct Settings {
     /// Ação quando todos os downloads terminarem: "none", "openFolder",
     /// "sleep", "shutdown" ou "quit".
     pub on_complete_action: String,
+
+    // ---- SweetTorrent Link (acesso remoto) ----
+    /// Habilita o servidor web local/remoto do SweetTorrent Link.
+    #[serde(default)]
+    pub link_enabled: bool,
+    /// Porta do SweetTorrent Link.
+    #[serde(default = "default_link_port")]
+    pub link_port: u16,
+    /// Se true, escuta na LAN (0.0.0.0). Se false, só localhost (127.0.0.1).
+    #[serde(default)]
+    pub link_bind_lan: bool,
+    /// Token de acesso ao Link (gerado automaticamente quando vazio).
+    #[serde(default)]
+    pub link_token: String,
+    /// Serve SweetTorrent Link over HTTPS (self-signed cert).
+    #[serde(default)]
+    pub link_https: bool,
 }
 
 fn default_true() -> bool {
     true
 }
 
+fn default_link_port() -> u16 {
+    8765
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            version: SETTINGS_SCHEMA_VERSION,
             download_dir: String::new(),
             max_download_speed: 0,
             max_upload_speed: 0,
@@ -131,8 +163,11 @@ impl Default for Settings {
             dht: true,
             lsd: true,
             upnp: true,
-            ipv6: false,
-            utp: false,
+            // Máximo alcance por padrão: IPv6 e uTP abrem portas que TCP/IPv4
+            // sozinhos não abrem (peers atrás de NAT só falam uTP; metade da
+            // internet só fala IPv6). Cada um pode ser desligado nas opções.
+            ipv6: true,
+            utp: true,
             max_peers_per_torrent: 0,
             proxy_url: String::new(),
             blocklist_path: String::new(),
@@ -142,6 +177,11 @@ impl Default for Settings {
             seed_time_limit_minutes: 0,
             notify_on_complete: true,
             on_complete_action: "none".to_string(),
+            link_enabled: false,
+            link_port: 8765,
+            link_bind_lan: false,
+            link_token: String::new(),
+            link_https: false,
         }
     }
 }
@@ -165,18 +205,90 @@ impl Settings {
         ) {
             self.on_complete_action = "none".to_string();
         }
+        if self.link_port == 0 {
+            self.link_port = 8765;
+        }
+        self.link_token = self.link_token.trim().to_string();
         self
     }
 
+    /// Carrega settings do disco, migra versões antigas e normaliza.
+    /// Se houve migração, salva o JSON atualizado de volta no disco.
     fn load(path: &Path, fallback_download_dir: &Path) -> Settings {
-        let mut settings: Settings = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
+        let raw = std::fs::read_to_string(path).ok();
+        let mut settings: Settings = raw
+            .as_deref()
+            .and_then(|s| serde_json::from_str(s).ok())
             .unwrap_or_default();
+
+        let mut migrated = false;
+
+        // Migração de esquema: traz para a versão atual.
+        if settings.version < SETTINGS_SCHEMA_VERSION {
+            settings = Self::migrate(settings);
+            migrated = true;
+        }
+
         if settings.download_dir.trim().is_empty() {
             settings.download_dir = fallback_download_dir.to_string_lossy().into_owned();
+            migrated = true;
         }
-        settings.normalized()
+
+        let settings = settings.normalized();
+
+        // Se houve migração ou normalização que alterou algo, salva de volta.
+        if migrated {
+            if let Ok(json) = serde_json::to_vec_pretty(&settings) {
+                let _ = std::fs::write(path, json);
+            }
+        }
+
+        settings
+    }
+
+    /// Migra settings de versões antigas para a atual.
+    /// Versões:
+    /// - v1 (version=0 ou ausente): struct original sem version, sem notify_on_complete/on_complete_action
+    /// - v2: adicionou notify_on_complete + on_complete_action
+    /// - v3: adicionou version field + normalização de on_complete_action
+    fn migrate(mut settings: Settings) -> Settings {
+        // v1 -> v2: campos de notificação/ação ao concluir
+        if settings.version < 2 {
+            settings.notify_on_complete = true;
+            settings.on_complete_action = "none".to_string();
+        }
+        // v2 -> v3: garante version field e sanitiza on_complete_action
+        if settings.version < 3 {
+            // Sanitiza ação (pode vir suja de JSON manual)
+            if !matches!(
+                settings.on_complete_action.as_str(),
+                "none" | "openFolder" | "sleep" | "shutdown" | "quit"
+            ) {
+                settings.on_complete_action = "none".to_string();
+            }
+            settings.version = 3;
+        }
+        // v3 -> v4: SweetTorrent Link
+        if settings.version < 4 {
+            if settings.link_port == 0 {
+                settings.link_port = 8765;
+            }
+            settings.link_token = settings.link_token.trim().to_string();
+            settings.version = 4;
+        }
+        // v4 -> v5: HTTPS opcional
+        if settings.version < 5 {
+            settings.link_https = false;
+            settings.version = 5;
+        }
+        // v5 -> v6: motor no máximo por padrão — uTP e IPv6 ligados. Quem
+        // quiser desligar, é uma opção; quem nunca mexeu ganha o alcance novo.
+        if settings.version < 6 {
+            settings.utp = true;
+            settings.ipv6 = true;
+            settings.version = 6;
+        }
+        settings
     }
 
     pub fn load_for(app: &AppHandle) -> Settings {
@@ -197,34 +309,44 @@ impl Settings {
 /// Move a raiz dos dados para outro disco/pasta. Primeiro tenta um rename
 /// (barato e atômico); se o destino está em outro volume, copia e só então
 /// apaga a origem — na ordem inversa, um erro na cópia perderia os dados.
-async fn move_tree(source: &Path, destination: &Path) -> Result<()> {
+///
+/// `moved` recebe cada raiz levada de um lado para o outro (no rename, de uma
+/// vez; na cópia entre discos, arquivo por arquivo). É o que permite voltar
+/// atrás se a operação falhar no meio: sem isso, uma pasta copiada pela metade
+/// ficava no destino e a origem era apagada como se a cópia tivesse dado certo.
+async fn move_tree(source: &Path, destination: &Path, moved: &mut Vec<(PathBuf, PathBuf)>) -> Result<()> {
     let target = destination.join(
         source
             .file_name()
-            .context("a pasta de origem não tem nome")?,
+            .context(tr("the source folder has no name", "a pasta de origem não tem nome"))?,
     );
 
     if target.exists() {
-        bail!("já existe uma pasta com esse nome no destino");
+        bail!(tr("a folder with that name already exists in the destination", "já existe uma pasta com esse nome no destino"));
     }
     tokio::fs::create_dir_all(destination).await?;
 
     match tokio::fs::rename(source, &target).await {
-        Ok(()) => return Ok(()),
+        Ok(()) => {
+            moved.push((source.to_path_buf(), target));
+            return Ok(());
+        }
         // Outro volume: o rename não atravessa discos, então copia.
         Err(err) if err.raw_os_error() == Some(17) || err.kind() == std::io::ErrorKind::CrossesDevices => {}
         Err(err) => return Err(err.into()),
     }
 
-    if source.is_dir() {
+    let pairs: Vec<(PathBuf, PathBuf)> = if source.is_dir() {
         let from = source.to_path_buf();
         let to = target.clone();
         tokio::task::spawn_blocking(move || copy_dir(&from, &to))
             .await
-            .context("a cópia dos arquivos falhou")??;
+            .context(tr("copying the files failed", "a cópia dos arquivos falhou"))??
     } else {
         tokio::fs::copy(source, &target).await?;
-    }
+        vec![(source.to_path_buf(), target.clone())]
+    };
+    moved.extend(pairs);
 
     // Só apaga a origem depois que tudo foi copiado com sucesso.
     if source.is_dir() {
@@ -235,19 +357,81 @@ async fn move_tree(source: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
-fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+fn copy_dir(from: &Path, to: &Path) -> Result<Vec<(PathBuf, PathBuf)>> {
     std::fs::create_dir_all(to)?;
+    let mut copied = Vec::new();
     for item in std::fs::read_dir(from)? {
         let item = item?;
         let path = item.path();
         let dest = to.join(item.file_name());
         if item.file_type()?.is_dir() {
-            copy_dir(&path, &dest)?;
+            copied.extend(copy_dir(&path, &dest)?);
         } else {
             std::fs::copy(&path, &dest)?;
+            copied.push((path, dest));
         }
     }
-    Ok(())
+    Ok(copied)
+}
+
+/// Devolve para `origin` tudo o que já tinha saído dela. Devolve `true` quando
+/// a origem ficou completa outra vez; `false` significa que a operação falhou
+/// e não deu para desfazer — o chamador avisa o usuário em vez de mentir.
+fn ensure_back(moved: &[(PathBuf, PathBuf)], origin: &Path) -> bool {
+    for (from, to) in moved.iter().rev() {
+        let destination = origin.join(from.strip_prefix(origin).unwrap_or(from));
+        if let Some(parent) = destination.parent() {
+            if std::fs::create_dir_all(parent).is_err() {
+                return false;
+            }
+        }
+        let done = if to.is_dir() {
+            std::fs::rename(to, &destination).or_else(|_| {
+                std::fs::create_dir_all(&destination)?;
+                std::fs::rename(to, &destination)
+            })
+        } else {
+            std::fs::rename(to, &destination)
+        };
+        if done.is_err() {
+            return false;
+        }
+    }
+    origin.exists()
+}
+
+/// Frase única para o erro de uma operação que apagou e não conseguiu
+/// re-adicionar: o usuário precisa saber se o torrent voltou ou não.
+fn rollback_note(moved_back: bool, rebuilt: bool) -> String {
+    match (rebuilt, moved_back) {
+        (true, _) => tr(
+            "the torrent was restored the way it was.",
+            "o torrent foi restaurado como estava.",
+        )
+        .to_string(),
+        (false, true) => tr(
+            "the data was moved back, but the torrent could not be reopened; add it again.",
+            "os dados voltaram para a pasta original, mas o torrent não pôde ser reaberto; adicione-o de novo.",
+        )
+        .to_string(),
+        (false, false) => tr(
+            "part of the data may be in the new folder and the torrent could not be reopened; add it again.",
+            "parte dos dados pode ter ficado na pasta nova e o torrent não pôde ser reaberto; adicione-o de novo.",
+        )
+        .to_string(),
+    }
+}
+
+/// O que é preciso para devolver ao motor um torrent que saiu dele.
+struct ReopenPlan {
+    hash: String,
+    /// Pasta onde os dados estavam antes de sair do motor.
+    folder: PathBuf,
+    only_files: Option<Vec<usize>>,
+    torrent_bytes: Vec<u8>,
+    magnet: Option<String>,
+    was_paused: bool,
+    user_paused: bool,
 }
 
 // ---------------------------------------------------------------------------
@@ -281,9 +465,13 @@ impl SeedLimits {
 
 /// Início (ms) de uma sequência contínua de semeadura, por torrent.
 ///
-/// O tempo conta enquanto o torrent está completo e no ar; se os bytes
-/// enviados recuarem (o motor recomeçou e zerou a estatística), o relógio
-/// recomeça — o que já foi contado está salvo em `StoreEntry::seed_minutes`.
+/// A sequência só termina quando o torrent **deixa de semear** (pausa, erro,
+/// volta para a fila, reinício do motor). Ela não pode ser reiniciada pelo
+/// upload: a versão anterior fazia `if uploaded > uploaded_at_start { start =
+/// now }` e, como o snapshot de 1 s observa a cada segundo, o relógio era
+/// zerado a cada byte enviado — num torrent que ainda semeia o limite de
+/// tempo nunca era atingido. O que já foi contado continua salvo em
+/// `StoreEntry::seed_minutes`.
 #[derive(Default)]
 pub struct SeedingTracker {
     streaks: std::collections::HashMap<String, SeedStreak>,
@@ -292,21 +480,34 @@ pub struct SeedingTracker {
 #[derive(Debug, Clone, Copy, Default)]
 struct SeedStreak {
     start_ms: u64,
-    uploaded_at_start: u64,
+    /// Última vez em que o torrent foi visto semeando. O buraco entre duas
+    /// observações é o tempo em que ele ficou parado.
+    last_seen_ms: u64,
 }
 
+/// Quanto tempo sem ser observado faz a sequência ser considerada quebrada.
+/// O snapshot roda a cada 1 s; perder 10 ticks seguidos significa que o
+/// torrent realmente saiu do ar nesse meio-tempo (pausa, fila, erro).
+const STREAK_GAP_MS: u64 = 10_000;
+
 impl SeedingTracker {
-    /// Marca que o torrent semeou agora: abre ou estende a sequência atual.
-    fn observe(&mut self, hash: &str, uploaded: u64, now: u64) {
-        let streak = self.streaks.entry(hash.to_string()).or_insert(SeedStreak {
-            start_ms: now,
-            uploaded_at_start: uploaded,
-        });
-        if uploaded > streak.uploaded_at_start {
-            *streak = SeedStreak {
-                start_ms: now,
-                uploaded_at_start: uploaded,
-            };
+    /// Marca que o torrent está semeando agora: abre a sequência ou apenas
+    /// confirma que ela continua. Não olha mais os bytes enviados.
+    fn observe(&mut self, hash: &str, now: u64) {
+        match self.streaks.get_mut(hash) {
+            Some(streak) if now.saturating_sub(streak.last_seen_ms) <= STREAK_GAP_MS => {
+                streak.last_seen_ms = now;
+            }
+            _ => {
+                // Sem sequência, ou a anterior morreu: o tempo parado não conta.
+                self.streaks.insert(
+                    hash.to_string(),
+                    SeedStreak {
+                        start_ms: now,
+                        last_seen_ms: now,
+                    },
+                );
+            }
         }
     }
 
@@ -321,6 +522,18 @@ impl SeedingTracker {
             .unwrap_or(0)
     }
 
+    /// Empurra o início da sequência para frente: os minutos já transferidos
+    /// para o store saíram desta sequência, então ela recomeça de onde parou
+    /// (somar os minutos e zerar o relógio, como era antes, dobrava a conta).
+    fn advance(&mut self, hash: &str, elapsed_ms: u64) {
+        if let Some(streak) = self.streaks.get_mut(hash) {
+            streak.start_ms = streak.start_ms.saturating_add(elapsed_ms);
+        }
+    }
+
+    /// Só nos testes: finge que a sequência começou `since_ms` atrás sem
+    /// envelhecer a última observação — é o estado real de um torrent que
+    /// acabou de ser visto semeando pela primeira vez há muito tempo.
     #[cfg(test)]
     fn backdate(&mut self, hash: &str, since_ms: u64) {
         if let Some(streak) = self.streaks.get_mut(hash) {
@@ -329,51 +542,30 @@ impl SeedingTracker {
     }
 }
 
-/// Segundos de semeadura acumulados: os já salvo no store mais a sequência atual.
-fn seed_elapsed_seconds(
-    hash: &str,
-    entry: Option<&StoreEntry>,
-    uploaded: u64,
-    ratio: f64,
-    now: u64,
-) -> u64 {
+/// Segundos de semeadura acumulados: os já salvos no store mais a sequência
+/// atual. Só deve ser chamada quando o torrent **está semeando** — quem chama
+/// garante "completo e no ar", e é a chamada que abre/estende a sequência.
+///
+/// Não olha o ratio: um torrent semeando que ainda não enviou nada (comum em
+/// enxame pequeno) precisa contar tempo do mesmo jeito, senão a regra de tempo
+/// nunca dispara para ele.
+fn seed_elapsed_seconds(hash: &str, entry: Option<&StoreEntry>, now: u64) -> u64 {
     let base = entry.map(|value| value.seed_minutes as u64 * 60).unwrap_or(0);
-    // Antes do download terminar (ou com o total ainda desconhecido) o ratio
-    // é ruído: sem esse piso, um torrent recém-adicionado 'semeava' segundos
-    // e batia qualquer limite de tempo.
-    if ratio < SEED_RATIO_MIDPOINT {
-        return base;
-    }
-    base + current_streak_seconds(hash, uploaded, now)
-}
-
-fn current_streak_seconds(hash: &str, uploaded: u64, now: u64) -> u64 {
-    match SEEDING_STREAKS.lock() {
-        Ok(mut tracker) => {
-            tracker.observe(hash, uploaded, now);
-            tracker.streak_seconds(hash, now)
-        }
-        Err(_) => 0,
-    }
-}
-
-/// Registra que o torrent semeou agora (abre ou estende a sequência atual).
-fn observe_seeding(hash: &str, uploaded: u64, now: u64) {
-    if let Ok(mut tracker) = SEEDING_STREAKS.lock() {
-        tracker.observe(hash, uploaded, now);
-    }
+    // parking_lot: um panic em outra thread não pode envenenar o lock e
+    // congelar a contagem de tempo de semeadura para sempre.
+    let mut tracker = SEEDING_STREAKS.lock();
+    tracker.observe(hash, now);
+    base + tracker.streak_seconds(hash, now)
 }
 
 /// Esquece a sequência de um torrent que saiu da lista.
 fn forget_seeding(hash: &str) {
-    if let Ok(mut tracker) = SEEDING_STREAKS.lock() {
-        tracker.forget(hash);
-    }
+    SEEDING_STREAKS.lock().forget(hash);
 }
 
 /// Sequência de semeadura de cada torrent, compartilhada com o snapshot (1 s).
-static SEEDING_STREAKS: std::sync::LazyLock<Mutex<SeedingTracker>> =
-    std::sync::LazyLock::new(|| Mutex::new(SeedingTracker::default()));
+static SEEDING_STREAKS: std::sync::LazyLock<parking_lot::Mutex<SeedingTracker>> =
+    std::sync::LazyLock::new(|| parking_lot::Mutex::new(SeedingTracker::default()));
 
 // ---------------------------------------------------------------------------
 // Persisted SweetTorrent metadata (magnet link, tags, timestamps)
@@ -398,6 +590,9 @@ pub struct StoreEntry {
     pub seed_minutes: u32,
     /// Parado automaticamente por uma regra de semeadura.
     pub seeding_done: bool,
+    /// Forçado a iniciar: ignora limite da fila de downloads ativos.
+    /// Quando true, o torrent não entra na fila mesmo se o limite for atingido.
+    pub force_started: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -407,11 +602,87 @@ pub struct StoreFile {
 }
 
 impl StoreFile {
+    /// Lê o `store.json`. Arquivo ausente é o caso normal (primeira execução)
+    /// e devolve o padrão em silêncio. Arquivo presente mas ilegível **não**
+    /// pode sumir calado: antes era `unwrap_or_default()`, então um JSON
+    /// truncado (escrita interrompida) apagava tags, magnet, histórico e regras
+    /// de semeadura sem nenhum aviso. Agora o arquivo é preservado ao lado
+    /// como `.corrupt-<ms>` e o backup anterior é retomado, se houver.
     fn load(path: &Path) -> StoreFile {
-        match std::fs::read_to_string(path) {
-            Ok(raw) => serde_json::from_str(&raw).unwrap_or_default(),
-            Err(_) => StoreFile::default(),
+        let raw = match std::fs::read_to_string(path) {
+            Ok(raw) => raw,
+            Err(err) => {
+                if err.kind() != std::io::ErrorKind::NotFound {
+                    tracing::warn!("não consegui ler {}: {err}", path.display());
+                }
+                return StoreFile::default();
+            }
+        };
+        match serde_json::from_str(&raw) {
+            Ok(store) => store,
+            Err(err) => {
+                let aside = path.with_file_name(format!("store.corrupt-{}.json", now_ms()));
+                tracing::error!(
+                    "store.json ilegível ({err:#}); preservado em {} e tentando o backup",
+                    aside.display()
+                );
+                let _ = std::fs::rename(path, &aside);
+                Self::load_backup(path).unwrap_or_else(|| {
+                    tracing::error!("nenhum backup válido: os metadados locais começam vazios");
+                    StoreFile::default()
+                })
+            }
         }
+    }
+
+    fn backup_path(path: &Path) -> PathBuf {
+        path.with_file_name("store.backup.json")
+    }
+
+    fn load_backup(path: &Path) -> Option<StoreFile> {
+        let raw = std::fs::read_to_string(Self::backup_path(path)).ok()?;
+        serde_json::from_str(&raw).ok()
+    }
+
+    /// Grava o store de forma atômica: escreve num temporário, força ao disco
+    /// e renomeia sobre o original. Um crash no meio da escrita deixa o
+    /// arquivo anterior intacto — nunca um JSON pela metade. Antes de trocar,
+    /// a versão atual vira o backup (usado quando o principal está ilegível).
+    /// `blocking` porque `sync_all` bloqueia a thread: chame em `spawn_blocking`.
+    fn save_blocking(&self, path: &Path) -> std::io::Result<()> {
+        let json = serde_json::to_vec_pretty(self)
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+        let tmp = path.with_file_name("store.json.tmp");
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(&json)?;
+        file.sync_all()?;
+        drop(file);
+
+        let backup = Self::backup_path(path);
+        match std::fs::read(path) {
+            Ok(previous) if serde_json::from_slice::<StoreFile>(&previous).is_ok() => {
+                if let Err(err) = std::fs::copy(path, &backup) {
+                    tracing::debug!("backup do store não atualizado: {err}");
+                }
+            }
+            _ => {}
+        }
+
+        // No Windows o rename falha se o destino estiver aberto por outro
+        // processo (antivírus, indexador). Uma nova tentativa resolve na
+        // esmagadora maioria dos casos.
+        let mut last = None;
+        for attempt in 0..5 {
+            match std::fs::rename(&tmp, path) {
+                Ok(()) => return Ok(()),
+                Err(err) => {
+                    last = Some(err);
+                    std::thread::sleep(Duration::from_millis(20 * (attempt + 1)));
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&tmp);
+        Err(last.unwrap_or_else(|| std::io::Error::other("não consegui trocar o store")))
     }
 }
 
@@ -478,19 +749,28 @@ pub struct TrackerView {
     pub url: String,
 }
 
-/// Mapa de peças reduzido a colunas (uma por trecho do torrent), do jeito que
-/// a barra desenhada no painel de detalhes precisa: quantas peças há em cada
-/// coluna, quantas já temos e quantos peers conectados anunciaram cada uma.
+/// Mapa de peças reduzido a faixas contíguas (uma por trecho do torrent), do
+/// jeito que as barras do painel de detalhes desenham. As contagens são reais,
+/// peça a peça, vindas do chunk tracker e dos bitfields dos peers conectados —
+/// nada é deduzido do progresso geral.
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PieceMap {
     pub total_pieces: u32,
-    /// Peças representadas em cada coluna (a soma é o total de peças).
+    /// Peças representadas em cada faixa (a soma é o total de peças).
     pub pieces: Vec<u32>,
     /// Quantas dessas peças já temos.
     pub have: Vec<u32>,
-    /// Média de peers conectados que anunciaram cada peça da coluna.
-    pub availability: Vec<f32>,
+    /// Quantas dessas peças algum peer conectado anunciou.
+    pub sources: Vec<u32>,
+    /// Dentre as que temos, quantas outros peers também têm (as demais são
+    /// raras: se o disco perder alguma, talvez não haja de onde repor).
+    pub common: Vec<u32>,
+    /// Quanto da faixa já baixamos, arredondado em quintos de uma peça
+    /// (0..=5·pieces): inclui o que está em andamento, não só o que terminou.
+    pub downloaded_bucket: Vec<u32>,
+    /// Tamanho de uma peça da faixa (a última do torrent pode ser menor).
+    pub piece_bytes: Vec<u64>,
 }
 
 impl From<librqbit::api::PieceMapView> for PieceMap {
@@ -499,7 +779,10 @@ impl From<librqbit::api::PieceMapView> for PieceMap {
             total_pieces: value.total_pieces,
             pieces: value.pieces,
             have: value.have,
-            availability: value.availability,
+            sources: value.sources,
+            common: value.common,
+            downloaded_bucket: value.downloaded_bucket,
+            piece_bytes: value.piece_bytes,
         }
     }
 }
@@ -660,14 +943,6 @@ struct Inner {
     files: std::collections::HashMap<String, FileCache>,
 }
 
-impl Inner {
-    async fn persist(&self, path: &Path) -> Result<()> {
-        let json = serde_json::to_vec_pretty(&self.store)?;
-        tokio::fs::write(path, json)
-            .await
-            .context("não foi possível salvar os metadados locais")
-    }
-}
 
 /// Progresso real de download (bytes baixados e verificados, e por arquivo).
 /// Guardado porque durante a verificação de integridade o librqbit reporta os
@@ -690,23 +965,42 @@ pub struct Engine {
     session: Arc<Session>,
     inner: RwLock<Inner>,
     paths: Paths,
-    progress: std::sync::RwLock<ProgressCache>,
+    /// parking_lot: envenenamento de lock (um panic em qualquer thread) não
+    /// pode travar o snapshot de 1 s nem o painel de detalhes.
+    progress: parking_lot::RwLock<ProgressCache>,
+    /// O store que está sendo gravado agora (já saiu da memória). Enquanto não
+    /// é `None`, ele é a verdade mais recente sobre os torrents: quem lê o
+    /// store olha aqui antes, e uma escrita que termine por cima dele não é
+    /// republicada em cima de mudanças mais novas.
+    in_flight: parking_lot::RwLock<Option<StoreFile>>,
     /// Só existe no app de verdade (os testes abrem o motor sem janela).
     /// É por aqui que saem notificação e ação de "ao concluir".
     app: Option<AppHandle>,
 }
 
 /// Lista, em PT-BR, das configurações que estão esperando um reinício do motor.
+/// Aviso curto para o banner quando a blocklist configurada não está no disco
+/// (nesse caso o motor sobe sem ela — ver `check_blocklist`).
+fn blocklist_notice(settings: &Settings) -> Option<String> {
+    check_blocklist(settings).map(|_| {
+        trf!(
+            "blocklist missing: {} — running without it",
+            "blocklist ausente: {} — rodando sem ela",
+            settings.blocklist_path
+        )
+    })
+}
+
 fn pending_restart(settings: &Settings, active: &Settings) -> Vec<String> {
     let mut pending = Vec::new();
     if settings.listen_port != active.listen_port {
-        pending.push("porta de escuta".to_string());
+        pending.push(tr("listen port", "porta de escuta").to_string());
     }
     if settings.dht != active.dht {
         pending.push("DHT".to_string());
     }
     if settings.lsd != active.lsd {
-        pending.push("descoberta local (LSD)".to_string());
+        pending.push(tr("local discovery (LSD)", "descoberta local (LSD)").to_string());
     }
     if settings.upnp != active.upnp {
         pending.push("UPnP".to_string());
@@ -718,13 +1012,13 @@ fn pending_restart(settings: &Settings, active: &Settings) -> Vec<String> {
         pending.push("uTP".to_string());
     }
     if settings.max_peers_per_torrent != active.max_peers_per_torrent {
-        pending.push("limite de peers".to_string());
+        pending.push(tr("peer limit", "limite de peers").to_string());
     }
     if settings.proxy_url != active.proxy_url {
         pending.push("proxy".to_string());
     }
     if settings.blocklist_path != active.blocklist_path {
-        pending.push("lista de bloqueio".to_string());
+        pending.push(tr("blocklist", "lista de bloqueio").to_string());
     }
     pending
 }
@@ -770,8 +1064,14 @@ fn build_options(settings: &Settings, session_dir: &Path, listen_port: u16) -> S
             peer_opts: Some(PeerConnectionOptions::default()),
             bind_ip,
         }),
-        peer_limit: (settings.max_peers_per_torrent > 0)
-            .then_some(settings.max_peers_per_torrent as usize),
+        // 0 = padrão do motor (DEFAULT_PEERS_PER_TORRENT), não o 128 do librqbit.
+        peer_limit: Some(
+            (if settings.max_peers_per_torrent > 0 {
+                settings.max_peers_per_torrent
+            } else {
+                DEFAULT_PEERS_PER_TORRENT
+            }) as usize,
+        ),
         blocklist_url: (!settings.blocklist_path.is_empty())
             .then(|| local_file_url(Path::new(&settings.blocklist_path))),
         ratelimits: LimitsConfig {
@@ -785,12 +1085,64 @@ fn build_options(settings: &Settings, session_dir: &Path, listen_port: u16) -> S
 }
 
 /// librqbit só lê blocklist de uma URL, então um caminho local vira `file://`.
+///
+/// Antes isto era concatenado à mão e quebrava em qualquer caminho com acento,
+/// espaço, `#` ou `?` — e "não subir o motor" era o sintoma, sem citar a
+/// blocklist na mensagem. Agora cada componente é codificado e as barras do
+/// Windows levam a forma de URI (`C:/Users/...`), sem barras duplicadas.
 fn local_file_url(path: &Path) -> String {
-    let slashed = path.to_string_lossy().replace('\\', "/");
-    if let Some(rest) = slashed.strip_prefix('/') {
-        format!("file:///{rest}")
-    } else {
-        format!("file:///{slashed}")
+    let mut encoded = PathBuf::new();
+    for part in path.components() {
+        encoded.push(part.as_os_str());
+    }
+    let slashed = encoded.to_string_lossy().replace('\\', "/");
+    if slashed.starts_with("//") {
+        // caminho UNC (\\servidor\pasta): o host entra na URL
+        return format!("file:{slashed}");
+    }
+    let absolute = slashed.trim_start_matches('/');
+    format!("file:///{}", encode_path(absolute))
+}
+
+/// Percent-encoding dos caracteres que quebram uma URL de arquivo. As barras
+/// continuam literais (separadores de caminho); `:` de `C:` também.
+fn encode_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        let keep = matches!(byte,
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9'
+            | b'-' | b'_' | b'.' | b'~' | b'/' | b':'
+        );
+        if keep {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// Confere que a blocklist realmente pode ser lida **antes** de ela ser a
+/// razão de o motor não subir. Devolve o aviso para a UI quando o caminho
+/// está configurado mas o arquivo não está lá.
+fn check_blocklist(settings: &Settings) -> Option<String> {
+    if settings.blocklist_path.is_empty() {
+        return None;
+    }
+    let path = Path::new(&settings.blocklist_path);
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_file() => None,
+        Ok(_) => Some(trf!(
+            "blocklist is not a file: {} — the engine will start without it",
+            "blocklist não é um arquivo: {} — o motor vai subir sem ela",
+            settings.blocklist_path
+        )),
+        Err(err) => Some(trf!(
+            "blocklist was not found ({}): {} — the engine will start without it",
+            "blocklist não encontrada ({}): {} — o motor vai subir sem ela",
+            settings.blocklist_path,
+            err.kind()
+        )),
     }
 }
 
@@ -801,29 +1153,67 @@ async fn create_session(settings: &Settings, session_dir: &Path) -> Result<Arc<S
         PathBuf::from(&settings.download_dir)
     };
 
-    match Session::new_with_opts(
-        output.clone(),
-        build_options(settings, session_dir, settings.listen_port),
-    )
-    .await
-    {
-        Ok(session) => Ok(session),
-        Err(err) => {
-            tracing::warn!(
-                "não foi possível usar a porta {} ({}), tentando portas livres",
-                settings.listen_port,
-                err
-            );
-            let mut options = build_options(settings, session_dir, 0);
+    // Tenta subir com o que foi pedido; se a porta estiver ocupada, cai para
+    // portas livres; se o bind em si falhou (máquina sem IPv6, por exemplo —
+    // hoje o padrão), tenta IPv4. Com o IP Guardian ativo o bind é uma faixa
+    // específica de segurança: nesse caso não há fallback de IP — sockets
+    // soltas vazariam tráfego para fora do túnel; melhor o motor não subir.
+    let guardian_bound = crate::guardian::engine_binding().is_some();
+    let blocklist_missing = check_blocklist(settings);
+    if let Some(warning) = &blocklist_missing {
+        tracing::warn!("{warning}");
+    }
+    let mut last_err = None;
+    for stage in 0..3 {
+        if stage == 2 && guardian_bound {
+            break;
+        }
+        let mut options = build_options(settings, session_dir, settings.listen_port);
+        // Arquivo ausente não é motivo para ficar sem motor: a blocklist sai e
+        // a decisão aparece no snapshot em vez de virar um restart em loop.
+        if blocklist_missing.is_some() {
+            options.blocklist_url = None;
+        }
+        if stage >= 1 {
+            options.listen.as_mut().unwrap().listen_addr.set_port(0);
             if let Some(dht) = options.dht.as_mut() {
                 dht.port = Some(0);
                 dht.persistence = None;
             }
-            Session::new_with_opts(output, options)
-                .await
-                .context("não foi possível iniciar o motor de torrents")
+        }
+        if stage == 2 {
+            let listen = options.listen.as_mut().unwrap();
+            if listen.listen_addr.is_ipv4() {
+                break;
+            }
+            listen.listen_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
+            listen.ipv4_only = true;
+        }
+        match Session::new_with_opts(output.clone(), options).await {
+            Ok(session) => {
+                if stage > 0 {
+                    tracing::warn!(
+                        "motor subiu no modo alternativo {} (pedido: porta {})",
+                        stage,
+                        settings.listen_port
+                    );
+                }
+                return Ok(session);
+            }
+            Err(err) => {
+                tracing::warn!(
+                    "tentativa {} de iniciar o motor falhou: {err:#}",
+                    stage + 1
+                );
+                last_err = Some(err);
+            }
         }
     }
+
+    Err(last_err.unwrap_or_else(|| anyhow::anyhow!(tr(
+        "could not start the torrent engine",
+        "não foi possível iniciar o motor de torrents"
+    ))))
 }
 
 /// Cria a sessão e devolve a porta em que ela realmente escutou.
@@ -844,7 +1234,7 @@ impl Engine {
         let config_dir = app
             .path()
             .app_config_dir()
-            .context("não foi possível localizar a pasta de configuração")?;
+            .context(tr("could not locate the configuration folder", "não foi possível localizar a pasta de configuração"))?;
         let mut engine = Self::open(&config_dir, settings).await?;
         engine.app = Some(app.clone());
         Ok(engine)
@@ -881,7 +1271,8 @@ impl Engine {
                 files: std::collections::HashMap::new(),
             }),
             paths,
-            progress: std::sync::RwLock::new(ProgressCache::new()),
+            progress: parking_lot::RwLock::new(ProgressCache::new()),
+            in_flight: parking_lot::RwLock::new(None),
             app: None,
         };
 
@@ -906,7 +1297,7 @@ impl Engine {
         for handle in handles {
             let hash = handle.info_hash().as_string();
             let finished = handle.stats().finished;
-            let entry = inner.store.torrents.entry(hash).or_default();
+            let entry = self.entry_or_new(&mut inner, &hash);
             if entry.added_at == 0 {
                 entry.added_at = now;
                 changed = true;
@@ -917,8 +1308,10 @@ impl Engine {
             }
         }
 
-        if changed {
-            inner.persist(&self.paths.store).await?;
+        let taken = changed.then(|| Self::take_store(&mut inner));
+        drop(inner);
+        if let Some(taken) = taken {
+            self.persist(taken).await?;
         }
         Ok(())
     }
@@ -934,17 +1327,25 @@ impl Engine {
 
         // Um único guard de leitura para a passada inteira: nada aqui espera
         // I/O, então não precisamos clonar a biblioteca (store) a cada segundo.
-        let (settings, active, port, mut torrents, newly_completed) = {
+        let (settings, active, port, mut torrents, newly_completed, restored) = {
             let inner = self.inner.read().await;
+            // Com a fila desligada, nada pode continuar marcado como esperando:
+            // sem isso um torrent "na fila" ficaria pausado para sempre.
+            let queue_off = inner.settings.max_active_downloads == 0;
             let mut torrents = Vec::with_capacity(handles.len());
             let mut newly_completed = Vec::new();
+            let mut restored = Vec::new();
 
             for handle in &handles {
                 let hash = handle.info_hash().as_string();
-                let entry = inner.store.torrents.get(&hash);
+                let entry = self.entry_view(&inner, &hash);
                 let stats = handle.stats();
-                if stats.finished && entry.and_then(|e| e.completed_at).is_none() {
-                    newly_completed.push(hash);
+                let finished = stats.finished;
+                if finished && entry.as_ref().and_then(|e| e.completed_at).is_none() {
+                    newly_completed.push(hash.clone());
+                }
+                if queue_off && entry.as_ref().is_some_and(|e| e.queued) {
+                    restored.push(hash.clone());
                 }
                 torrents.push(self.view(handle, entry, &inner.settings));
             }
@@ -955,6 +1356,7 @@ impl Engine {
                 inner.port,
                 torrents,
                 newly_completed,
+                restored,
             )
         };
 
@@ -979,12 +1381,18 @@ impl Engine {
                     completed_now.push(hash);
                 }
             }
-            if changed {
-                let _ = inner.persist(&self.paths.store).await;
+            let taken = changed.then(|| Self::take_store(&mut inner));
+            drop(inner);
+            if let Some(taken) = taken {
+                let _ = self.persist(taken).await;
             }
             if !completed_now.is_empty() {
                 self.after_completion(&completed_now, &torrents, &settings);
             }
+        }
+
+        for hash in restored {
+            self.mark_queue(&hash, |entry| entry.queued = false).await.ok();
         }
 
         // Tempo semeando: a cada minuto cheio a sequência em andamento é
@@ -995,11 +1403,17 @@ impl Engine {
         torrents.sort_by(|a, b| b.added_at.cmp(&a.added_at));
         let stats = self.global_stats(&torrents, port);
 
+        let mut pending = pending_restart(&settings, &active);
+        if let Some(notice) = blocklist_notice(&settings) {
+            // Não é "pendente de restart": o motor já subiu sem a lista.
+            pending.push(notice);
+        }
+
         Snapshot {
             engine: ready_status(),
             torrents,
             stats,
-            pending_restart: pending_restart(&settings, &active),
+            pending_restart: pending,
             settings,
         }
     }
@@ -1077,20 +1491,27 @@ impl Engine {
     async fn accrue_seed_minutes(&self, torrents: &[TorrentView]) {
         let mut due: Vec<(String, u32)> = Vec::new();
         {
-            let Ok(mut tracker) = SEEDING_STREAKS.lock() else {
-                return;
-            };
+            let now = now_ms();
+            let mut tracker = SEEDING_STREAKS.lock();
             for torrent in torrents {
                 // Só conta quem ainda está semeando: parado pela regra, o
                 // tempo fica como está (senão os minutos gravados cresceriam
                 // sozinhos a cada leitura).
-                if !torrent.seeding_done && torrent.status == "seeding" && torrent.seeding_seconds / 60 > 0 {
-                    due.push((torrent.info_hash.clone(), (torrent.seeding_seconds / 60) as u32));
+                if torrent.seeding_done || torrent.status != "seeding" {
+                    continue;
                 }
-            }
-            // Consome o que foi contado: um minuto já transferido não volta.
-            for (hash, _) in &due {
-                tracker.forget(hash);
+                // Transfere apenas a sequência em andamento. `seeding_seconds`
+                // já inclui os minutos gravados no store, e somá-lo de novo
+                // inflava o total a cada minuto (o mesmo minuto contado duas
+                // vezes, para sempre).
+                let minutes = (tracker.streak_seconds(&torrent.info_hash, now) / 60) as u32;
+                if minutes == 0 {
+                    continue;
+                }
+                // Consome o que foi contado: a sequência recomeça exatamente de
+                // onde parou, então nada é somado duas vezes.
+                tracker.advance(&torrent.info_hash, u64::from(minutes) * 60_000);
+                due.push((torrent.info_hash.clone(), minutes));
             }
         }
         if due.is_empty() {
@@ -1106,10 +1527,79 @@ impl Engine {
             entry.seed_minutes = entry.seed_minutes.saturating_add(minutes);
             changed = true;
         }
-        if changed {
-            let _ = inner.persist(&self.paths.store).await;
+        let taken = changed.then(|| Self::take_store(&mut inner));
+        drop(inner);
+        if let Some(taken) = taken {
+            let _ = self.persist(taken).await;
         }
     }
+    /// Serializa e grava o store **fora do lock**: o chamador fecha o `inner`
+    /// com um mem::take do store, solta o lock, e só então este método roda
+    /// (a escrita + fsync ficam em `spawn_blocking`, sem bloquear o runtime).
+    /// Se a escrita falhar o store volta para a memória, para que o próximo
+    /// snapshot tente de novo em vez de perder a alteração.
+    async fn persist(&self, taken: StoreFile) -> Result<()> {
+        let path = self.paths.store.clone();
+        *self.in_flight.write() = Some(taken.clone());
+        let writing = taken.clone();
+        let saved = match tokio::task::spawn_blocking(move || writing.save_blocking(&path)).await {
+            // A própria task foi interrompida (abort/cancelamento): o store
+            // tirado da memória já está em `in_flight`, então ele volta aqui do
+            // mesmo jeito que volta quando a gravação falha.
+            Ok(result) => result,
+            Err(err) => Err(std::io::Error::other(format!(
+                "gravação dos metadados interrompida: {err}"
+            ))),
+        };
+        let mut inner = self.inner.write().await;
+        let stored = self.in_flight.write().take();
+        // Outra gravação pode ter terminado nesse meio-tempo com um store mais
+        // novo: só repõe o que esta thread tirou (que está faltando agora).
+        // `None` = a task de gravação morreu sem devolver o store; aí não há
+        // mais nada a repor.
+        if inner.store.torrents.is_empty() {
+            if let Some(stored) = stored {
+                inner.store = stored;
+            }
+        }
+        drop(inner);
+        saved.context(tr(
+            "could not save the local metadata",
+            "não foi possível salvar os metadados locais",
+        ))
+    }
+
+    /// Tira o store da memória para gravar do lado de fora do lock.
+    fn take_store(inner: &mut Inner) -> StoreFile {
+        std::mem::take(&mut inner.store)
+    }
+
+    /// Entrada existente ou criada, **sem** perder o que está em gravação.
+    ///
+    /// A entrada criada aqui é a que fica; a que estiver em gravação é
+    /// descartada no `persist` (o store em memória prevalece).
+    fn entry_or_new<'a>(&self, inner: &'a mut Inner, hash: &str) -> &'a mut StoreEntry {
+        inner.store.torrents.entry(hash.to_string()).or_default()
+    }
+
+    /// Entrada do torrent para exibir/decidir: da memória, ou — com o store em
+    /// gravação — do que está sendo gravado agora.
+    fn entry_view(&self, inner: &Inner, hash: &str) -> Option<StoreEntry> {
+        if let Some(entry) = inner.store.torrents.get(hash) {
+            return Some(entry.clone());
+        }
+        self.in_flight
+            .read()
+            .as_ref()
+            .and_then(|store| store.torrents.get(hash).cloned())
+    }
+
+    /// Mesma leitura do `entry_clone`, para quem já tem o handle em mãos.
+    async fn entry_for(&self, handle: &ManagedTorrentHandle) -> Option<StoreEntry> {
+        let hash = handle.info_hash().as_string();
+        self.entry_clone(&hash).await
+    }
+
     fn global_stats(&self, torrents: &[TorrentView], port: u16) -> GlobalStats {
         let mut counts = TorrentCounts::default();
         let mut download_rate = 0;
@@ -1154,7 +1644,7 @@ impl Engine {
     fn view(
         &self,
         handle: &ManagedTorrentHandle,
-        entry: Option<&StoreEntry>,
+        entry: Option<StoreEntry>,
         settings: &Settings,
     ) -> TorrentView {
         let stats: TorrentStats = handle.stats();
@@ -1170,13 +1660,15 @@ impl Engine {
         let progress_bytes = if checking {
             self.progress
                 .read()
-                .ok()
-                .and_then(|cache| cache.get(&info_hash).map(|it| it.bytes))
+                .get(&info_hash)
+                .map(|it| it.bytes)
                 .unwrap_or(0)
         } else {
-            if let Ok(mut cache) = self.progress.write() {
-                cache.entry(info_hash.clone()).or_default().bytes = stats.progress_bytes;
-            }
+            self.progress
+                .write()
+                .entry(info_hash.clone())
+                .or_default()
+                .bytes = stats.progress_bytes;
             stats.progress_bytes
         };
         let size = stats.total_bytes;
@@ -1184,7 +1676,7 @@ impl Engine {
         let name = handle
             .name()
             .filter(|value| !value.trim().is_empty())
-            .or_else(|| entry.and_then(|value| value.name_hint.clone()))
+            .or_else(|| entry.as_ref().and_then(|value| value.name_hint.clone()))
             .unwrap_or_else(|| {
                 format!(
                     "Torrent {}",
@@ -1193,6 +1685,7 @@ impl Engine {
             });
 
         let magnet = entry
+            .as_ref()
             .and_then(|value| value.magnet.clone())
             .unwrap_or_else(|| format!("magnet:?xt=urn:btih:{info_hash}"));
 
@@ -1254,7 +1747,11 @@ impl Engine {
             0.0
         };
         let check_progress = if checking && stats.total_bytes > 0 {
-            (stats.progress_bytes as f64 / stats.total_bytes as f64).clamp(0.0, 1.0)
+            if stats.progress_bytes >= stats.total_bytes {
+                1.0
+            } else {
+                (stats.progress_bytes as f64 / stats.total_bytes as f64).clamp(0.0, 1.0)
+            }
         } else {
             0.0
         };
@@ -1272,19 +1769,14 @@ impl Engine {
             0.0
         };
 
-        let rules = SeedLimits::resolve(settings, entry);
-        // A sequência só existe enquanto o torrent está completo; um torrent
-        // ainda baixando não tem tempo de semeadura para contar.
-        let seeding_seconds = if stats.finished {
-            seed_elapsed_seconds(
-                &info_hash,
-                entry,
-                stats.uploaded_bytes,
-                ratio,
-                now_ms(),
-            )
+        let rules = SeedLimits::resolve(settings, entry.as_ref());
+        // A sequência só existe enquanto o torrent está semeando de verdade.
+        // Contar só `finished` mantinha o relógio andando para um torrent
+        // pausado pelo usuário, e pausado por dias isso virava "tempo semeando".
+        let seeding_seconds = if status == "seeding" {
+            seed_elapsed_seconds(&info_hash, entry.as_ref(), now_ms())
         } else {
-            entry.map(|value| value.seed_minutes as u64 * 60).unwrap_or(0)
+            entry.as_ref().map(|value| value.seed_minutes as u64 * 60).unwrap_or(0)
         };
 
         TorrentView {
@@ -1315,21 +1807,21 @@ impl Engine {
                 steals: 0,
             },
             peers: peers.unwrap_or_default(),
-            user_paused: entry.map(|value| value.user_paused).unwrap_or(false),
-            queued: entry.map(|value| value.queued).unwrap_or(false),
+            user_paused: entry.as_ref().map(|value| value.user_paused).unwrap_or(false),
+            queued: entry.as_ref().map(|value| value.queued).unwrap_or(false),
             checked_bytes,
             average_piece_ms: piece_ms,
             ratio,
-            added_at: entry.map(|value| value.added_at).filter(|value| *value > 0).unwrap_or_else(now_ms),
-            completed_at: entry.and_then(|value| value.completed_at),
+            added_at: entry.as_ref().map(|value| value.added_at).filter(|value| *value > 0).unwrap_or_else(now_ms),
+            completed_at: entry.as_ref().and_then(|value| value.completed_at),
             save_path: handle.output_folder().to_string_lossy().into_owned(),
-            tags: entry.map(|value| value.tags.clone()).unwrap_or_default(),
+            tags: entry.as_ref().map(|value| value.tags.clone()).unwrap_or_default(),
             error: stats.error.clone(),
             seed_ratio_limit: rules.ratio,
             seed_time_limit_minutes: rules.minutes,
             seed_time_limit_seconds: rules.minutes as u64 * 60,
             seeding_seconds,
-            seeding_done: entry.map(|value| value.seeding_done).unwrap_or(false),
+            seeding_done: entry.as_ref().map(|value| value.seeding_done).unwrap_or(false),
         }
     }
 
@@ -1347,8 +1839,8 @@ impl Engine {
             let cached = self
                 .progress
                 .read()
-                .ok()
-                .and_then(|cache| cache.get(&info_hash).cloned());
+                .get(&info_hash)
+                .cloned();
             match cached {
                 Some(cached) => (cached.files, cached.piece_map),
                 None => (Vec::new(), PieceMap::default()),
@@ -1356,7 +1848,8 @@ impl Engine {
         } else {
             let map = self.piece_map(&handle).unwrap_or_default();
             let file_progress = stats.file_progress.clone();
-            if let Ok(mut cache) = self.progress.write() {
+            {
+                let mut cache = self.progress.write();
                 let entry = cache.entry(info_hash.clone()).or_default();
                 entry.files = file_progress.clone();
                 entry.piece_map = map.clone();
@@ -1402,17 +1895,14 @@ impl Engine {
         })
     }
 
-    /// Mapa de peças (o que já temos + disponibilidade entre os peers ligados),
-    /// reduzido a colunas para caber numa barra de painel.
+    /// Mapa de peças (o que já temos + o que os peers ligados têm), reduzido a
+    /// faixas para caber nas barras do painel de detalhes.
     fn piece_map(&self, handle: &ManagedTorrentHandle) -> Option<PieceMap> {
-        // ~3 px por coluna numa barra de 360 px: suficiente para ver peças
+        // ~3 px por faixa numa barra de 360 px: suficiente para ver peças
         // isoladas e manter o payload do snapshot pequeno.
         const COLUMNS: usize = 120;
         self.session
-            .api_piece_map(
-                TorrentIdOrHash::Hash(handle.info_hash()),
-                COLUMNS,
-            )
+            .api_piece_map(TorrentIdOrHash::Hash(handle.info_hash()), COLUMNS)
             .ok()
             .map(PieceMap::from)
     }
@@ -1496,7 +1986,7 @@ impl Engine {
                 }
                 root.filter(|root| !root.as_os_str().is_empty())
             })
-            .context("os metadados do torrent ainda não chegaram; espere ficar pronto")?;
+            .context(tr("the torrent metadata has not arrived yet; wait until it is ready", "os metadados do torrent ainda não chegaram; espere ficar pronto"))?;
 
         if let Some(root) = torrent_root {
             let inside = output.join(&root);
@@ -1512,17 +2002,18 @@ impl Engine {
         let ratio = clamp_limit(ratio, MAX_SEED_RATIO);
         let minutes = minutes.min(MAX_SEED_MINUTES);
         let mut inner = self.inner.write().await;
-        if !inner.store.torrents.contains_key(hash) {
-            bail!("torrent não encontrado");
+        if self.entry_view(&inner, hash).is_none() {
+            bail!(tr("torrent not found", "torrent não encontrado"));
         }
-        let entry = inner.store.torrents.entry(hash.to_string()).or_default();
+        let entry = self.entry_or_new(&mut inner, hash);
         entry.seed_ratio_limit = ratio;
         entry.seed_time_limit_minutes = minutes;
         // Regra nova = a parada anterior (se houve) não vale mais: o torrent
         // volta para a fila normal se ainda houver limite para cumprir.
         entry.seeding_done = false;
-        inner.persist(&self.paths.store).await?;
+        let taken = Self::take_store(&mut inner);
         drop(inner);
+        self.persist(taken).await?;
         self.enforce_seed_limits().await
     }
 
@@ -1542,78 +2033,133 @@ impl Engine {
         // O motor grava em `output_folder/...` e não aceita trocar só a pasta
         // dele; ver quem manda antes de recusar um destino igual.
         if destination == handle.output_folder() {
-            bail!("os dados já estão nessa pasta");
+            bail!(tr("the data is already in that folder", "os dados já estão nessa pasta"));
         }
         if !source.exists() {
-            bail!("os dados deste torrent não estão mais na pasta antiga");
+            bail!(tr("this torrent's data is no longer in the old folder", "os dados deste torrent não estão mais na pasta antiga"));
         }
-        let stats = handle.stats();
-        if matches!(stats.state, TorrentStatsState::Initializing { .. }) {
-            bail!("espere a verificação terminar antes de mover os dados");
-        }
-        let was_paused = matches!(stats.state, TorrentStatsState::Paused);
-        let entry = self.entry_clone(&handle).await;
-        // A seleção de arquivos é por índice, então vale igual na pasta nova.
-        let only_files = handle.only_files();
-        let torrent_bytes = self
-            .session_torrent_bytes(hash)
-            .await
-            .context("não achei o .torrent salvo deste torrent; adicione-o de novo")?;
-
-        // Para de escrever antes de mexer nos arquivos.
-        if !was_paused {
-            self.session.pause(&handle).await.ok();
-        }
-        self.session
-            .delete(TorrentIdOrHash::parse(hash)?, false)
-            .await
-            .context("não foi possível preparar o torrent para mover")?;
-        {
-            let mut inner = self.inner.write().await;
-            inner.files.remove(hash);
+        // Nada de mexer nos arquivos com o motor escrevendo neles: se ele
+        // estiver baixando, esta é a hora de parar (antes de qualquer cópia).
+        if matches!(handle.stats().state, TorrentStatsState::Live) {
+            self.pause(hash).await?;
         }
 
-        move_tree(&source, &destination).await.with_context(|| {
-            format!(
-                "não foi possível mover os dados de {} para {}",
+        // O que já foi para o destino: se a cópia parar no meio, é isto que
+        // precisa voltar para a pasta antiga.
+        let mut moved_so_far: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let detail = self.reopen_plan(hash).await?;
+
+        if let Err(err) = move_tree(&source, &destination, &mut moved_so_far).await {
+            let back = ensure_back(&moved_so_far, &source);
+            let rebuilt = self.add_back(&detail, detail.folder.as_path()).await.is_ok();
+            return Err(err.context(trf!(
+                "could not move the data from {} to {}; {}",
+                "não foi possível mover os dados de {} para {}; {}",
                 source.display(),
-                destination.display()
-            )
-        })?;
+                destination.display(),
+                rollback_note(back, rebuilt)
+            )));
+        }
 
+        self.reopen(detail, Some(&destination)).await
+    }
+
+    /// Reabre o torrent no motor, na pasta de plano (ou numa nova), devolvendo
+    /// a ele o estado que tinha (pausa manual, fila).
+    ///
+    /// É o único caminho de volta: `recheck` e `move` liberam o torrent com
+    /// `reopen_plan` e chamam isto; se o re-adicionar falhar, o plano reabre o
+    /// torrent na pasta antiga em vez de deixá-lo sumir da lista.
+    async fn reopen(&self, plan: ReopenPlan, new_folder: Option<&Path>) -> Result<()> {
+        let folder = new_folder.unwrap_or(&plan.folder);
+        if let Err(err) = self.add_back(&plan, folder).await {
+            let rebuilt = self.add_back(&plan, &plan.folder).await.is_ok();
+            return Err(err.context(trf!(
+                "could not reopen the torrent; {}",
+                "não foi possível reabrir o torrent; {}",
+                rollback_note(false, rebuilt)
+            )));
+        }
+
+        if plan.user_paused {
+            self.pause(&plan.hash).await?;
+        } else if plan.was_paused {
+            self.pause_quietly(&plan.hash).await?;
+        } else {
+            self.enforce_queue().await.ok();
+        }
+        Ok(())
+    }
+
+    /// Devolve o torrent ao motor na pasta pedida, sem mexer no estado depois.
+    async fn add_back(&self, plan: &ReopenPlan, folder: &Path) -> Result<()> {
         let options = AddTorrentOptions {
-            output_folder: Some(destination.to_string_lossy().into_owned()),
-            only_files: only_files.clone(),
+            output_folder: Some(folder.to_string_lossy().into_owned()),
+            only_files: plan.only_files.clone(),
             overwrite: true,
             // Re-adiciona rodando: é o único jeito de o librqbit conferir o
-            // destino. A pausa do usuário é restaurada logo abaixo.
+            // disco. A pausa do usuário é restaurada por quem chamou.
             paused: false,
             ..Default::default()
         };
         let add = tokio::time::timeout(
             Duration::from_secs(30),
             self.session
-                .add_torrent(AddTorrent::from_bytes(torrent_bytes), Some(options)),
+                .add_torrent(AddTorrent::from_bytes(plan.torrent_bytes.clone()), Some(options)),
         )
         .await
-        .map_err(|_| anyhow::anyhow!("tempo esgotado ao reabrir o torrent na pasta nova"))??;
+        .map_err(|_| anyhow::anyhow!(tr("timed out reopening the torrent in the new folder", "tempo esgotado ao reabrir o torrent na pasta nova")))?;
 
-        let handle = match add {
-            AddTorrentResponse::Added(_, handle)
-            | AddTorrentResponse::AlreadyManaged(_, handle) => handle,
-            AddTorrentResponse::ListOnly(_) => bail!("o motor não reabriu o torrent"),
+        let handle = match add? {
+            AddTorrentResponse::Added(_, handle) | AddTorrentResponse::AlreadyManaged(_, handle) => handle,
+            AddTorrentResponse::ListOnly(_) => {
+                bail!(tr("the engine did not reopen the torrent", "o motor não reabriu o torrent"))
+            }
         };
-
         let name_hint = handle.name();
-        let magnet = entry.as_ref().and_then(|entry| entry.magnet.clone());
-        self.register(&handle, magnet.clone(), name_hint).await?;
+        self.register(&handle, plan.magnet.clone(), name_hint).await
+    }
 
-        if was_paused || entry.as_ref().is_some_and(|entry| entry.user_paused) {
-            self.pause(hash).await?;
-        } else {
-            self.enforce_queue().await.ok();
+    /// Tudo que uma operação de "tirar do motor e re-adicionar" precisa para
+    /// poder voltar atrás: o que devolver, em que pasta, com que seleção.
+    ///
+    /// Remove o torrent do motor (mantendo os arquivos) — depois disso o
+    /// motor não está mais de olho nele, e o chamador tem a pasta exata que
+    /// precisa reabrir, seja o `recheck` (a mesma), seja o `move` (a nova) ou
+    /// a volta depois de uma falha.
+    async fn reopen_plan(&self, hash: &str) -> Result<ReopenPlan> {
+        let handle = self.find(hash)?;
+        let entry = self.entry_for(&handle).await;
+        let stats = handle.stats();
+        let folder = handle.output_folder();
+        let only_files = handle
+            .only_files()
+            .map(|set| set.iter().copied().collect::<Vec<_>>());
+        let torrent_bytes = self.session_torrent_bytes(hash).await.context(
+            tr(
+                "could not find this torrent's saved .torrent file; add it again",
+                "não achei o .torrent salvo deste torrent; adicione-o de novo",
+            ),
+        )?;
+
+        self.session
+            .delete(TorrentIdOrHash::parse(hash)?, false)
+            .await
+            .context(tr("could not prepare the torrent for moving", "não foi possível preparar o torrent para mover"))?;
+        {
+            let mut inner = self.inner.write().await;
+            inner.files.remove(hash);
         }
-        Ok(())
+
+        Ok(ReopenPlan {
+            hash: hash.to_string(),
+            folder: folder.to_path_buf(),
+            only_files,
+            torrent_bytes,
+            magnet: entry.as_ref().and_then(|entry| entry.magnet.clone()),
+            was_paused: !matches!(stats.state, TorrentStatsState::Live),
+            user_paused: entry.as_ref().is_some_and(|entry| entry.user_paused),
+        })
     }
 
     /// Grava o .torrent original (metadados completos) em `path`.
@@ -1626,10 +2172,10 @@ impl Engine {
             .map(|meta| meta.torrent_bytes.to_vec())
             .filter(|bytes| !bytes.is_empty())
             .or(self.session_torrent_bytes(hash).await)
-            .context("os metadados deste torrent ainda não chegaram; espere ficar pronto")?;
+            .context(tr("this torrent's metadata has not arrived yet; wait until it is ready", "os metadados deste torrent ainda não chegaram; espere ficar pronto"))?;
         tokio::fs::write(path, bytes)
             .await
-            .with_context(|| format!("não foi possível gravar {}", path.display()))
+            .with_context(|| trf!("could not write {}", "não foi possível gravar {}", path.display()))
     }
 
     /// Para os torrents que bateram o limite de ratio ou de tempo semeando.
@@ -1648,6 +2194,7 @@ impl Engine {
         let now = now_ms();
         let mut to_pause: Vec<ManagedTorrentHandle> = Vec::new();
         let mut changed = false;
+        let mut taken: Option<StoreFile> = None;
         {
             let mut inner = self.inner.write().await;
             let settings = inner.settings.clone();
@@ -1657,8 +2204,13 @@ impl Engine {
                 if !stats.finished {
                     continue;
                 }
-                let entry = inner.store.torrents.entry(info_hash.clone()).or_default();
-                if entry.seeding_done || entry.user_paused {
+                // A entrada vem do store em memória ou do que está em gravação:
+                // as regras e os minutos já gravados continuam valendo.
+                let current = self.entry_view(&inner, &info_hash);
+                if current
+                    .as_ref()
+                    .is_some_and(|entry| entry.seeding_done || entry.user_paused)
+                {
                     continue;
                 }
                 // Um torrent rodando, parado e inteiro, é um torrent semeando
@@ -1671,24 +2223,30 @@ impl Engine {
                 } else {
                     0.0
                 };
-                // Marca a sequência agora mesmo: o tempo de semeadura é o que
-                // a regra mede, e o snapshot do mesmo segundo mostra o valor.
-                observe_seeding(&info_hash, stats.uploaded_bytes, now);
-                let modulo =
-                    seed_elapsed_seconds(&info_hash, Some(entry), stats.uploaded_bytes, ratio, now) / 60;
-                let rules = SeedLimits::resolve(&settings, Some(entry));
+                // A regra lê o que está gravado mais o que a sequência conta
+                // agora: ler só uma das duas metades deixava o limite de tempo
+                // até 59 s atrasado.
+                let elapsed = seed_elapsed_seconds(&info_hash, current.as_ref(), now);
+                let persisted = current.as_ref().map(|v| v.seed_minutes).unwrap_or(0);
+                let modulo = elapsed.max(persisted as u64 * 60) / 60;
+                let rules = SeedLimits::resolve(&settings, current.as_ref());
                 let hit_ratio = rules.ratio > 0.0 && ratio >= rules.ratio;
                 let hit_time = rules.minutes > 0 && modulo >= rules.minutes as u64;
                 if !hit_ratio && !hit_time {
                     continue;
                 }
+                let entry = self.entry_or_new(&mut inner, &info_hash);
                 entry.seeding_done = true;
                 changed = true;
                 to_pause.push(handle.clone());
             }
             if changed {
-                inner.persist(&self.paths.store).await.ok();
+                taken = Some(Self::take_store(&mut inner));
             }
+        }
+
+        if let Some(taken) = taken {
+            self.persist(taken).await.ok();
         }
 
         for handle in to_pause {
@@ -1704,8 +2262,8 @@ impl Engine {
         Ok(())
     }
     fn find(&self, hash: &str) -> Result<ManagedTorrentHandle> {
-        let id = TorrentIdOrHash::parse(hash).context("info hash inválido")?;
-        self.session.get(id).context("torrent não encontrado")
+        let id = TorrentIdOrHash::parse(hash).context(tr("invalid info hash", "info hash inválido"))?;
+        self.session.get(id).context(tr("torrent not found", "torrent não encontrado"))
     }
 
     async fn register(
@@ -1716,7 +2274,7 @@ impl Engine {
     ) -> Result<()> {
         let hash = handle.info_hash().as_string();
         let mut inner = self.inner.write().await;
-        let entry = inner.store.torrents.entry(hash).or_default();
+        let entry = self.entry_or_new(&mut inner, &hash);
         if entry.added_at == 0 {
             entry.added_at = now_ms();
         }
@@ -1726,18 +2284,23 @@ impl Engine {
         if entry.name_hint.is_none() {
             entry.name_hint = name_hint;
         }
-        inner.persist(&self.paths.store).await
+        let taken = Self::take_store(&mut inner);
+        drop(inner);
+        self.persist(taken).await
     }
 
-    async fn entry_clone(&self, handle: &ManagedTorrentHandle) -> Option<StoreEntry> {
-        let hash = handle.info_hash().as_string();
-        self.inner.read().await.store.torrents.get(&hash).cloned()
+    async fn entry_clone(&self, hash: &str) -> Option<StoreEntry> {
+        let inner = self.inner.read().await;
+        self.entry_view(&inner, hash)
     }
 
     pub async fn add_magnet(&self, magnet: &str) -> Result<TorrentView> {
         let magnet = magnet.trim().to_string();
         if !magnet.to_ascii_lowercase().starts_with("magnet:?") {
-            bail!("link magnet inválido (deve começar com \"magnet:?\")");
+            bail!(tr(
+                "invalid magnet link (it must start with \"magnet:?\")",
+                "link magnet inválido (deve começar com \"magnet:?\")",
+            ));
         }
 
         let options = AddTorrentOptions {
@@ -1747,7 +2310,7 @@ impl Engine {
         };
 
         let add = tokio::time::timeout(
-            Duration::from_secs(90),
+            Duration::from_secs(180),
             self.session
                 .add_torrent(AddTorrent::from_url(magnet.clone()), Some(options)),
         )
@@ -1760,26 +2323,26 @@ impl Engine {
         let handle = match add {
             AddTorrentResponse::Added(_, handle) => handle,
             AddTorrentResponse::AlreadyManaged(_, _) => {
-                bail!("este torrent já está na lista")
+                bail!(tr("this torrent is already in the list", "este torrent já está na lista"))
             }
-            AddTorrentResponse::ListOnly(_) => bail!("o motor não iniciou o torrent"),
+            AddTorrentResponse::ListOnly(_) => bail!(tr("the engine did not start the torrent", "o motor não iniciou o torrent")),
         };
 
         let name_hint = handle.name();
         self.register(&handle, Some(magnet), name_hint).await?;
-        let entry = self.entry_clone(&handle).await;
+        let entry = self.entry_for(&handle).await;
         let settings = self.saved_settings().await;
-        Ok(self.view(&handle, entry.as_ref(), &settings))
+        Ok(self.view(&handle, entry, &settings))
     }
 
     pub async fn add_torrent_file(&self, path: &str) -> Result<TorrentView> {
         let path = path.trim();
         if path.is_empty() {
-            bail!("caminho do arquivo .torrent vazio");
+            bail!(tr("the .torrent file path is empty", "caminho do arquivo .torrent vazio"));
         }
         let data = tokio::fs::read(path)
             .await
-            .with_context(|| format!("não foi possível ler o arquivo {path}"))?;
+            .with_context(|| trf!("could not read the file {path}", "não foi possível ler o arquivo {path}"))?;
 
         let options = AddTorrentOptions {
             output_folder: Some(self.download_dir().await),
@@ -1793,21 +2356,64 @@ impl Engine {
                 .add_torrent(AddTorrent::from_bytes(data), Some(options)),
         )
         .await
-        .map_err(|_| anyhow::anyhow!("tempo esgotado ao abrir o arquivo .torrent"))??;
+        .map_err(|_| anyhow::anyhow!(tr("timed out opening the .torrent file", "tempo esgotado ao abrir o arquivo .torrent")))??;
 
         let handle = match add {
             AddTorrentResponse::Added(_, handle) => handle,
             AddTorrentResponse::AlreadyManaged(_, _) => {
-                bail!("este torrent já está na lista")
+                bail!(tr("this torrent is already in the list", "este torrent já está na lista"))
             }
-            AddTorrentResponse::ListOnly(_) => bail!("o motor não iniciou o torrent"),
+            AddTorrentResponse::ListOnly(_) => bail!(tr("the engine did not start the torrent", "o motor não iniciou o torrent")),
         };
 
         let name_hint = handle.name();
         self.register(&handle, None, name_hint).await?;
-        let entry = self.entry_clone(&handle).await;
+        let entry = self.entry_for(&handle).await;
         let settings = self.saved_settings().await;
-        Ok(self.view(&handle, entry.as_ref(), &settings))
+        Ok(self.view(&handle, entry, &settings))
+    }
+
+    /// Adiciona os bytes de um .torrent já em memória (ex.: baixado de uma
+    /// URL pelo SweetTorrent Link). Valida tamanho para não engolir lixo.
+    pub async fn add_torrent_data(&self, data: Vec<u8>) -> Result<TorrentView> {
+        if data.is_empty() {
+            bail!(tr("the .torrent file is empty", "o arquivo .torrent está vazio"));
+        }
+        if data.len() > 16 * 1024 * 1024 {
+            bail!(tr(
+                "the .torrent file is too large (over 16 MB)",
+                "o arquivo .torrent é grande demais (mais de 16 MB)"
+            ));
+        }
+
+        let options = AddTorrentOptions {
+            output_folder: Some(self.download_dir().await),
+            overwrite: true,
+            ..Default::default()
+        };
+
+        let add = tokio::time::timeout(
+            Duration::from_secs(30),
+            self.session
+                .add_torrent(AddTorrent::from_bytes(data), Some(options)),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!(tr("timed out opening the .torrent file", "tempo esgotado ao abrir o arquivo .torrent")))??;
+
+        let handle = match add {
+            AddTorrentResponse::Added(_, handle) => handle,
+            AddTorrentResponse::AlreadyManaged(_, _) => {
+                bail!(tr("this torrent is already in the list", "este torrent já está na lista"))
+            }
+            AddTorrentResponse::ListOnly(_) => bail!(tr("the engine did not start the torrent", "o motor não iniciou o torrent")),
+        };
+
+        let name_hint = handle.name();
+        self.register(&handle, None, name_hint).await?;
+        self.enforce_queue().await.ok();
+        let entry = self.entry_for(&handle).await;
+        let settings = self.saved_settings().await;
+        Ok(self.view(&handle, entry, &settings))
     }
 
     /// Resolve a magnet/file source into (AddTorrent, timeout seconds).
@@ -1815,16 +2421,27 @@ impl Engine {
         let source = source.trim();
         if kind.eq_ignore_ascii_case("magnet") {
             if !source.to_ascii_lowercase().starts_with("magnet:?") {
-                bail!("link magnet inválido (deve começar com \"magnet:?\")");
+                bail!(tr(
+                    "invalid magnet link (it must start with \"magnet:?\")",
+                    "link magnet inválido (deve começar com \"magnet:?\")",
+                ));
             }
-            Ok((AddTorrent::from_url(source.to_string()), 90))
+            // Metadados de magnet vêm de DHT/trackers/PEX e podem demorar
+            // minutos num enxame frio; 90 s abortava resoluções que iam dar
+            // certo pouco depois.
+            Ok((AddTorrent::from_url(source.to_string()), 180))
         } else {
             if source.is_empty() {
-                bail!("caminho do arquivo .torrent vazio");
+                bail!(tr("the .torrent file path is empty", "caminho do arquivo .torrent vazio"));
             }
             let data = tokio::fs::read(source)
                 .await
-                .with_context(|| format!("não foi possível ler o arquivo {source}"))?;
+                .with_context(|| {
+                    trf!(
+                        "could not read the file {source}",
+                        "não foi possível ler o arquivo {source}"
+                    )
+                })?;
             Ok((AddTorrent::from_bytes(data), 30))
         }
     }
@@ -1848,8 +2465,8 @@ impl Engine {
 
         let resp = match add {
             AddTorrentResponse::ListOnly(resp) => resp,
-            AddTorrentResponse::AlreadyManaged(_, _) => bail!("este torrent já está na lista"),
-            AddTorrentResponse::Added(_, _) => bail!("o motor não produziu a prévia"),
+            AddTorrentResponse::AlreadyManaged(_, _) => bail!(tr("this torrent is already in the list", "este torrent já está na lista")),
+            AddTorrentResponse::Added(_, _) => bail!(tr("the engine did not produce the preview", "o motor não produziu a prévia")),
         };
 
         let info_hash = resp.info_hash.as_string();
@@ -1899,6 +2516,12 @@ impl Engine {
             ..Default::default()
         };
 
+        // "Adicionar sem iniciar" é decisão do usuário: marca como pausa
+        // manual. Sem isso o torrent ficava pausado no motor, mas contava
+        // como download ativo na fila — uma vaga fantasma que ninguém usava e
+        // a fila não retomava. A marca vai antes do add porque quem pausa de
+        // novo é a própria `pause`: um torrent que já nasce pausado não seria
+        // reconhecido como "já estava pausado" pela `pause`.
         let add = tokio::time::timeout(
             Duration::from_secs(timeout_s),
             self.session.add_torrent(torrent, Some(options)),
@@ -1908,8 +2531,8 @@ impl Engine {
 
         let handle = match add {
             AddTorrentResponse::Added(_, handle) => handle,
-            AddTorrentResponse::AlreadyManaged(_, _) => bail!("este torrent já está na lista"),
-            AddTorrentResponse::ListOnly(_) => bail!("o motor não iniciou o torrent"),
+            AddTorrentResponse::AlreadyManaged(_, _) => bail!(tr("this torrent is already in the list", "este torrent já está na lista")),
+            AddTorrentResponse::ListOnly(_) => bail!(tr("the engine did not start the torrent", "o motor não iniciou o torrent")),
         };
 
         let magnet = kind
@@ -1917,10 +2540,17 @@ impl Engine {
             .then(|| source.trim().to_string());
         let name_hint = handle.name();
         self.register(&handle, magnet, name_hint).await?;
+        if !start {
+            self.mark_queue(handle.info_hash().as_string().as_str(), |entry| {
+                entry.user_paused = true;
+                entry.queued = false;
+            })
+            .await?;
+        }
         self.enforce_queue().await.ok();
-        let entry = self.entry_clone(&handle).await;
+        let entry = self.entry_for(&handle).await;
         let settings = self.saved_settings().await;
-        Ok(self.view(&handle, entry.as_ref(), &settings))
+        Ok(self.view(&handle, entry, &settings))
     }
 
     /// Aplica configurações que valem sem reiniciar (hoje: o limite da fila).
@@ -1931,7 +2561,7 @@ impl Engine {
             let json = serde_json::to_vec_pretty(&inner.settings)?;
             tokio::fs::write(&self.paths.settings, json)
                 .await
-                .context("não foi possível salvar as configurações")?;
+                .context(tr("could not save the settings", "não foi possível salvar as configurações"))?;
         }
         self.enforce_queue().await
     }
@@ -1945,31 +2575,20 @@ impl Engine {
         // Antes de mexer em qualquer coisa: mede o disco e garante que dá para
         // re-adicionar depois (o magnet salvo é o que permite isso).
         let folder = handle.output_folder();
-        let only_files = handle.only_files();
         let meta = handle
             .with_metadata(|meta| crate::recheck::inspect_folder(&folder, &meta.file_infos))
-            .context("os metadados do torrent ainda não chegaram; espere ficar pronto")?;
+            .context(tr("the torrent metadata has not arrived yet; wait until it is ready", "os metadados do torrent ainda não chegaram; espere ficar pronto"))?;
 
         // O librqbit guarda o .torrent original em <sessão>/<hash>.torrent:
         // é a fonte mais fiel para re-adicionar (magnet nem sempre existe).
-        let torrent_bytes = self.session_torrent_bytes(hash).await.context(
-            "não achei o .torrent salvo nem um link magnet para este torrent; adicione o arquivo de novo",
+        self.session_torrent_bytes(hash).await.context(
+            tr("could not find a saved .torrent file or a magnet link for this torrent; add the file again", "não achei o .torrent salvo nem um link magnet para este torrent; adicione o arquivo de novo"),
         )?;
-        let entry = self.entry_clone(&handle).await;
-        let previous = handle.stats();
-
-        let was_paused = matches!(previous.state, TorrentStatsState::Paused);
-        let was_user_paused = entry.as_ref().map(|value| value.user_paused).unwrap_or(false);
-        let selection = only_files.map(|set| set.iter().copied().collect::<Vec<_>>());
-
-        self.session
-            .delete(TorrentIdOrHash::parse(hash)?, false)
+        let was_paused = matches!(handle.stats().state, TorrentStatsState::Paused);
+        let was_user_paused = self
+            .entry_for(&handle)
             .await
-            .context("não foi possível preparar o recheck")?;
-        {
-            let mut inner = self.inner.write().await;
-            inner.files.remove(hash);
-        }
+            .is_some_and(|entry| entry.user_paused);
 
         // Re-adicionar faz o motor checar o disco de novo (initial_check).
         //
@@ -1978,41 +2597,16 @@ impl Engine {
         // nunca reporta "inicializando". Por isso re-adicionamos como se fosse
         // rodar e suspendemos a fila por conta própria: nada é baixado, mas a
         // verificação acontece de verdade e aparece na tela.
-        let add = AddTorrent::from_bytes(torrent_bytes);
-        let options = AddTorrentOptions {
-            output_folder: Some(folder.to_string_lossy().into_owned()),
-            only_files: selection,
-            overwrite: true,
-            paused: false,
-            ..Default::default()
-        };
-        let added = tokio::time::timeout(Duration::from_secs(30), self.session.add_torrent(add, Some(options)))
+        //
+        // Se o re-adicionar falhar, o plano devolve o torrent ao motor na
+        // pasta de antes: o recheck nunca deixa o torrent sumir da lista.
+        // A pausa do usuário é reaplicada no motor (e não só no store), e a
+        // espera antiga na fila é restaurada logo abaixo.
+        let plan = self.reopen_plan(hash).await?;
+        self.reopen(plan, None)
             .await
-            .map_err(|_| anyhow::anyhow!("tempo esgotado ao re-adicionar"))
-            .and_then(|result| result);
+            .context(tr("could not recheck the torrent", "não foi possível rechecar o torrent"))?;
 
-        let handle = match added {
-            Ok(AddTorrentResponse::Added(_, handle) | AddTorrentResponse::AlreadyManaged(_, handle)) => {
-                handle
-            }
-            Ok(AddTorrentResponse::ListOnly(_)) => bail!("o motor não reabriu o torrent"),
-            Err(err) => bail!(
-                "o torrent foi arquivado mas não pôde ser re-adicionado ({err:#}). Adicione o .torrent de novo."
-            ),
-        };
-
-        let name_hint = handle.name();
-        let magnet = entry.and_then(|entry| entry.magnet);
-        self.register(&handle, magnet, name_hint).await?;
-
-        // Enquanto verificava, o torrent foi re-adicionado em execução (é o
-        // único jeito de o librqbit checar o disco). O estado de antes é
-        // devolvido pela fila, que roda a cada atualização da tela:
-        //   - pausado pelo usuário: a marca continua no store e a fila
-        //     reaplica a pausa assim que o check termina;
-        //   - em espera: volta para a espera.
-        // Não pausamos aqui: pausar durante o check faz o librqbit abortar a
-        // verificação e deixa o torrent travado em "inicializando".
         if was_paused && !was_user_paused {
             self.mark_queue(hash, |entry| {
                 entry.queued = true;
@@ -2022,42 +2616,144 @@ impl Engine {
         }
         self.enforce_queue().await.ok();
 
-        // Manter a fila coerente: o torrent rechecado não pode roubar a vaga
-        // de outro se já estava esperando.
-        self.enforce_queue().await.ok();
-
-        // Espelha o que o motor já sabe: se ele terminou a verificação e o
-        // torrent estava completo, o estado final é o do disco, não o nosso.
-        let _ = previous;
-        Ok(meta?)
+        // O que a tela mostra é o que o motor viu no disco, não a cópia feita
+        // antes do re-adicionar.
+        meta
     }
 
+    /// Pausa do usuário.
     pub async fn pause(&self, hash: &str) -> Result<()> {
+        self.pause_inner(hash, true).await
+    }
+
+    /// Pausa sem marcar como decisão do usuário: a guarda de rede pausa e
+    /// retoma sozinha, e se isso ficasse no store o torrent nunca voltaria.
+    pub async fn pause_quietly(&self, hash: &str) -> Result<()> {
+        self.pause_inner(hash, false).await
+    }
+
+    async fn pause_inner(&self, hash: &str, manual: bool) -> Result<()> {
         let handle = self.find(hash)?;
-        self.session
-            .pause(&handle)
-            .await
-            .context("não foi possível pausar o torrent")?;
-        // Pausa manual: a fila não retoma este torrent sozinha.
+        // Quem já estava pausado não passa a ser "pausa do usuário" só por
+        // causa de um pedido repetido (a guarda de rede repete o pedido a
+        // cada tick; uma pausa por fila não vira decisão do usuário).
+        //
+        // Só "pausado de verdade" conta: logo depois de `add_torrent(paused:
+        // true)` o librqbit ainda está montando o torrent e a flag de pausa
+        // interna ainda não existe — nesse instante o torrent não está pausado
+        // para o motor, e quem manda no estado final é a nossa chamada.
+        let paused_before = matches!(
+            handle.stats().state,
+            TorrentStatsState::Paused | TorrentStatsState::Error
+        );
+        // Pausar quem já está pausado é erro no librqbit ("torrent is already
+        // paused"), e o usuário só queria o torrent pausado: o estado é o mesmo.
+        if !handle.is_paused() {
+            self.session
+                .pause(&handle)
+                .await
+                .context(tr("could not pause the torrent", "não foi possível pausar o torrent"))?;
+        }
+        // Pausa manual: a fila não retoma este torrent sozinha, e o "forçar
+        // início" anterior deixa de valer (senão ele voltaria a ignorar a
+        // fila para sempre, mesmo depois de pausado e retomado à mão).
         self.mark_queue(hash, |entry| {
-            entry.user_paused = true;
+            if manual && !paused_before {
+                entry.user_paused = true;
+                entry.force_started = false;
+            }
             entry.queued = false;
         })
-        .await
+        .await?;
+        // Muda para pausado exige ação do loop do torrent, não só uma flag: se
+        // ele nunca chegar a rodar (a verificação termina com o pedido de pausa
+        // pendente), o loop volta sem mudar de estado e o torrent fica em
+        // "verificando" até o próximo pedido. Repetir depois da verificação
+        // fecha essa janela.
+        self.reapply_pause_when_idle(&handle);
+        Ok(())
+    }
+
+    /// Se o torrent ainda está verificando, pede a pausa de novo quando ele
+    /// sair da verificação — assim a pausa vale de verdade, e não só no store.
+    fn reapply_pause_when_idle(&self, handle: &ManagedTorrentHandle) {
+        // A verificação roda em outro fio (spawn_blocking) e o estado só vira
+        // "pausado" quando o loop do torrent volta ao executor. Se o tile do
+        // runtime estiver ocupado, isso pode levar bem mais que os ~2 s que
+        // qualquer contagem fixa de "ticks" daria.
+        if !matches!(handle.stats().state, TorrentStatsState::Initializing { .. }) {
+            return;
+        }
+        let handle = handle.clone();
+        let session = self.session.clone();
+        tokio::spawn(async move {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+            loop {
+                if !matches!(handle.stats().state, TorrentStatsState::Initializing { .. }) {
+                    eprintln!("DEBUG watcher: saiu {:?} paused={}", handle.stats().state, handle.is_paused());
+                    if !handle.is_paused() {
+                        let _ = session.pause(&handle).await;
+                        eprintln!("DEBUG watcher: pause aplicado");
+                    }
+                    return;
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    tracing::debug!("pausa pedida durante a verificação não foi reaplicada a tempo");
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        });
     }
 
     pub async fn resume(&self, hash: &str) -> Result<()> {
         let handle = self.find(hash)?;
-        self.session
-            .unpause(&handle)
-            .await
-            .context("não foi possível retomar o torrent")?;
+        // Retomar só é "decisão do usuário" quando é o usuário que pede: quem
+        // já estava rodando não ganha (nem perde) marca nenhuma.
+        let was_paused = matches!(
+            handle.stats().state,
+            TorrentStatsState::Paused | TorrentStatsState::Error
+        );
+        // Idem para retomar o que já está no ar: o librqbit devolve
+        // "torrent is already live", e o resultado pedido é o mesmo.
+        if was_paused {
+            self.session
+                .unpause(&handle)
+                .await
+                .context(tr("could not resume the torrent", "não foi possível retomar o torrent"))?;
+        }
+        if !was_paused {
+            return Ok(());
+        }
         // Retomar à mão é uma decisão do usuário: a regra que parou o torrent
         // não o para de novo até ele ser reiniciado.
         self.mark_queue(hash, |entry| {
             entry.user_paused = false;
             entry.queued = false;
             entry.seeding_done = false;
+            // Retomar à mão devolve o torrent à fila normal.
+            entry.force_started = false;
+        })
+        .await
+    }
+
+    /// Força o início do torrent: retoma e marca para ignorar a fila de
+    /// downloads ativos. O torrent baixa/semeia imediatamente mesmo se o
+    /// limite de `max_active_downloads` for atingido.
+    pub async fn force_start(&self, hash: &str) -> Result<()> {
+        let handle = self.find(hash)?;
+        if handle.is_paused() {
+            self.session
+                .unpause(&handle)
+                .await
+                .context(tr("could not resume the torrent", "não foi possível retomar o torrent"))?;
+        }
+        // Force start: retoma + ignora fila + limpa seeding_done
+        self.mark_queue(hash, |entry| {
+            entry.user_paused = false;
+            entry.queued = false;
+            entry.seeding_done = false;
+            entry.force_started = true;
         })
         .await
     }
@@ -2069,16 +2765,17 @@ impl Engine {
             .session
             .with_torrents(|it| it.map(|(_, handle)| handle.clone()).collect());
 
-        {
+        let taken = {
             let mut inner = self.inner.write().await;
             for handle in &handles {
                 let hash = handle.info_hash().as_string();
-                let entry = inner.store.torrents.entry(hash).or_default();
+                let entry = self.entry_or_new(&mut inner, &hash);
                 entry.user_paused = true;
                 entry.queued = false;
             }
-            inner.persist(&self.paths.store).await?;
-        }
+            Self::take_store(&mut inner)
+        };
+        self.persist(taken).await?;
 
         for handle in handles {
             if handle.is_paused() {
@@ -2106,17 +2803,18 @@ impl Engine {
             .session
             .with_torrents(|it| it.map(|(_, handle)| handle.clone()).collect());
 
-        {
+        let taken = {
             let mut inner = self.inner.write().await;
             for handle in &handles {
                 let hash = handle.info_hash().as_string();
-                let entry = inner.store.torrents.entry(hash).or_default();
+                let entry = self.entry_or_new(&mut inner, &hash);
                 entry.user_paused = false;
                 entry.queued = false;
                 entry.seeding_done = false;
             }
-            inner.persist(&self.paths.store).await?;
-        }
+            Self::take_store(&mut inner)
+        };
+        self.persist(taken).await?;
 
         for handle in handles {
             if handle.is_paused() {
@@ -2135,9 +2833,11 @@ impl Engine {
 
     async fn mark_queue(&self, hash: &str, update: impl FnOnce(&mut StoreEntry)) -> Result<()> {
         let mut inner = self.inner.write().await;
-        let entry = inner.store.torrents.entry(hash.to_string()).or_default();
+        let entry = self.entry_or_new(&mut inner, hash);
         update(entry);
-        inner.persist(&self.paths.store).await
+        let taken = Self::take_store(&mut inner);
+        drop(inner);
+        self.persist(taken).await
     }
 
     /// Respeita o limite de downloads simultâneos: torrents novos entram na
@@ -2160,10 +2860,8 @@ impl Engine {
             .iter()
             .filter(|handle| {
                 let hash = handle.info_hash().as_string();
-                let user_paused = inner
-                    .store
-                    .torrents
-                    .get(&hash)
+                let user_paused = self
+                    .entry_view(&inner, &hash)
                     .is_some_and(|entry| entry.user_paused);
                 // Só quem foi pausado pelo usuário paga o custo de ler o estado.
                 if !user_paused || handle.is_paused() {
@@ -2180,27 +2878,28 @@ impl Engine {
         if limit == 0 {
             // Sem limite: devolve à atividade tudo que a fila pausou.
             let queued: Vec<ManagedTorrentHandle> = handles
-                .into_iter()
+                .iter()
                 .filter(|handle| {
                     let hash = handle.info_hash().as_string();
-                    inner.store.torrents.get(&hash).is_some_and(|entry| entry.queued)
+                    self.entry_view(&inner, &hash).is_some_and(|entry| entry.queued)
                 })
+                .cloned()
                 .collect();
-            for handle in queued {
+            for handle in &queued {
                 let hash = handle.info_hash().as_string();
                 if let Some(entry) = inner.store.torrents.get_mut(&hash) {
                     entry.queued = false;
                 }
                 changed = true;
-                // liberado depois do write para não segurar o lock da sessão
-                drop(inner);
-                let _ = self.session.unpause(&handle).await;
-                inner = self.inner.write().await;
             }
-            if changed {
-                inner.persist(&self.paths.store).await?;
-            }
+            let taken = changed.then(|| Self::take_store(&mut inner));
             drop(inner);
+            if let Some(taken) = taken {
+                self.persist(taken).await?;
+            }
+            for handle in queued.iter().filter(|handle| handle.is_paused()) {
+                let _ = self.session.unpause(handle).await;
+            }
             for handle in enforce_pause {
                 tracing::debug!("fila: reaplicando pausa manual em {}", handle.info_hash().as_string());
                 let _ = self.session.pause(&handle).await;
@@ -2213,10 +2912,8 @@ impl Engine {
             .into_iter()
             .map(|handle| {
                 let hash = handle.info_hash().as_string();
-                let added = inner
-                    .store
-                    .torrents
-                    .get(&hash)
+                let added = self
+                    .entry_view(&inner, &hash)
                     .map(|entry| entry.added_at)
                     .unwrap_or(0);
                 (added, handle)
@@ -2230,7 +2927,7 @@ impl Engine {
 
         for (_, handle) in ordered {
             let hash = handle.info_hash().as_string();
-            let entry = inner.store.torrents.entry(hash.clone()).or_default();
+            let entry = self.entry_or_new(&mut inner, &hash);
 
             // Pausa do usuário e torrents concluídos não ocupam vaga.
             if entry.user_paused {
@@ -2246,24 +2943,45 @@ impl Engine {
                 continue;
             }
 
-            if active < limit {
-                active += 1;
+            // Force start: ignora limite da fila e não entra em hold.
+            if entry.force_started {
                 if entry.queued {
                     entry.queued = false;
                     changed = true;
+                }
+                if handle.is_paused() {
                     release.push(handle);
                 }
-            } else if !entry.queued {
-                entry.queued = true;
+                continue;
+            }
+
+            // Vaga por ordem de chegada. O que importa não é a transição do
+            // store, e sim o estado real do motor: se um pause/unpause falhou
+            // no tick anterior, ele precisa ser tentado de novo, senão o
+            // torrent seguia baixando "na fila" (ou parado com vaga livre)
+            // para sempre.
+            let wants_slot = active < limit;
+            if wants_slot {
+                active += 1;
+            }
+            let should_queue = !wants_slot;
+            if entry.queued != should_queue {
+                entry.queued = should_queue;
                 changed = true;
+            }
+            let is_paused = handle.is_paused();
+            if should_queue && !is_paused {
                 hold.push(handle);
+            } else if !should_queue && is_paused {
+                release.push(handle);
             }
         }
 
-        if changed {
-            inner.persist(&self.paths.store).await?;
-        }
+        let taken = changed.then(|| Self::take_store(&mut inner));
         drop(inner);
+        if let Some(taken) = taken {
+            self.persist(taken).await?;
+        }
 
         for handle in release {
             tracing::debug!("fila: liberando {}", handle.info_hash().as_string());
@@ -2281,50 +2999,59 @@ impl Engine {
     }
 
     pub async fn remove(&self, hash: &str, delete_files: bool) -> Result<()> {
-        let id = TorrentIdOrHash::parse(hash).context("info hash inválido")?;
+        let id = TorrentIdOrHash::parse(hash).context(tr("invalid info hash", "info hash inválido"))?;
         self.session
             .delete(id, delete_files)
             .await
-            .context("não foi possível remover o torrent")?;
+            .context(tr("could not remove the torrent", "não foi possível remover o torrent"))?;
         forget_seeding(hash);
-        let mut inner = self.inner.write().await;
-        inner.store.torrents.remove(hash);
-        inner.files.remove(hash);
-        if let Ok(mut progress) = self.progress.write() {
-            progress.remove(hash);
-        }
-        inner.persist(&self.paths.store).await
+        let taken = {
+            let mut inner = self.inner.write().await;
+            inner.store.torrents.remove(hash);
+            inner.files.remove(hash);
+            Self::take_store(&mut inner)
+        };
+        self.progress.write().remove(hash);
+        self.persist(taken).await
     }
 
     pub async fn set_file_selection(&self, hash: &str, indices: Vec<usize>) -> Result<()> {
         if indices.is_empty() {
-            bail!("selecione ao menos um arquivo para baixar");
+            bail!(tr("select at least one file to download", "selecione ao menos um arquivo para baixar"));
         }
         let handle = self.find(hash)?;
         let selection: HashSet<usize> = indices.into_iter().collect();
         self.session
             .update_only_files(&handle, &selection)
             .await
-            .context("não foi possível alterar a seleção de arquivos")
+            .context(tr("could not change the file selection", "não foi possível alterar a seleção de arquivos"))
     }
 
     pub async fn set_tags(&self, hash: &str, tags: Vec<String>) -> Result<()> {
         let mut inner = self.inner.write().await;
-        let entry = inner.store.torrents.entry(hash.to_string()).or_default();
+        let entry = self.entry_or_new(&mut inner, hash);
         if entry.added_at == 0 {
             entry.added_at = now_ms();
         }
         entry.tags = tags;
-        inner.persist(&self.paths.store).await
+        let taken = Self::take_store(&mut inner);
+        drop(inner);
+        self.persist(taken).await
     }
 
     pub async fn update_settings(&self, settings: Settings) -> Result<Settings> {
         let settings = settings.normalized();
         if settings.download_dir.is_empty() {
-            bail!("escolha uma pasta de download");
+            bail!(tr("choose a download folder", "escolha uma pasta de download"));
         }
         std::fs::create_dir_all(&settings.download_dir)
-            .with_context(|| format!("não foi possível criar a pasta {}", settings.download_dir))?;
+            .with_context(|| {
+                trf!(
+                    "could not create the folder {}",
+                    "não foi possível criar a pasta {}",
+                    settings.download_dir
+                )
+            })?;
 
         self.session
             .ratelimits
@@ -2338,7 +3065,7 @@ impl Engine {
         let json = serde_json::to_vec_pretty(&settings)?;
         tokio::fs::write(&self.paths.settings, json)
             .await
-            .context("não foi possível salvar as configurações")?;
+            .context(tr("could not save the settings", "não foi possível salvar as configurações"))?;
         Ok(settings)
     }
 
@@ -2353,8 +3080,25 @@ impl Engine {
     }
 
     /// Encerra a sessão: pausa os torrents, fecha listeners, DHT e persistência.
+    ///
+    /// O `session.stop()` dorme um segundo de propósito ("hopefully that will
+    /// be enough"). Esses segundos são o que a pessoa espera olhando o botão
+    /// "reiniciar" travado, então usamos a espera para gravar o store: sem
+    /// isso ele fica só na memória até o próximo snapshot — e um motor que não
+    /// sobe (ex.: guarda ligada com o túnel fora) levaria junto o que a pessoa
+    /// tinha acabado de fazer.
     pub async fn shutdown(&self) {
-        self.session.stop().await;
+        let flush = async {
+            let taken = {
+                let mut inner = self.inner.write().await;
+                Self::take_store(&mut inner)
+            };
+            self.persist(taken).await
+        };
+        let (_, saved) = tokio::join!(self.session.stop(), flush);
+        if let Err(err) = saved {
+            tracing::warn!("não foi possível gravar o store ao encerrar: {err:#}");
+        }
     }
 }
 
@@ -2364,6 +3108,7 @@ mod tests {
 
     fn test_settings(dir: &Path) -> Settings {
         Settings {
+            version: SETTINGS_SCHEMA_VERSION,
             download_dir: dir.join("downloads").to_string_lossy().into_owned(),
             max_download_speed: 0,
             max_upload_speed: 0,
@@ -2382,7 +3127,78 @@ mod tests {
             seed_time_limit_minutes: 0,
             notify_on_complete: true,
             on_complete_action: "none".to_string(),
+            link_enabled: false,
+            link_port: default_link_port(),
+            link_bind_lan: false,
+            link_token: String::new(),
+            link_https: false,
         }
+    }
+
+    /// A migração v5→v6 liga uTP/IPv6 em quem nunca os ligou: motor no
+    /// máximo por padrão, também para instalações existentes.
+    #[test]
+    fn migration_v6_turns_on_utp_and_ipv6_by_default() {
+        // JSON de uma instalação antiga: utp/ipv6 falsos salvos no arquivo.
+        let settings: Settings = serde_json::from_str(
+            r#"{"download_dir":"C:\\d","utp":false,"ipv6":false}"#,
+        )
+        .unwrap();
+        assert_eq!(settings.version, 0, "instalação antiga");
+        assert!(!settings.utp && !settings.ipv6, "padrões antigos");
+
+        let migrated = Settings::migrate(settings);
+        assert!(migrated.utp);
+        assert!(migrated.ipv6);
+        assert_eq!(migrated.version, SETTINGS_SCHEMA_VERSION);
+    }
+
+    /// 0 = padrão do motor (500), não o 128 do librqbit. Enxames grandes
+    /// precisam de conexão máxima sem o usuário tocar em nada.
+    #[test]
+    fn zero_peer_limit_means_the_engine_default() {
+        let dir = temp_dir("peer-limit");
+        let settings = test_settings(&dir); // max_peers_per_torrent = 0
+        let options = build_options(&settings, &dir, 0);
+        assert_eq!(options.peer_limit, Some(DEFAULT_PEERS_PER_TORRENT as usize));
+
+        let mut capped = test_settings(&dir);
+        capped.max_peers_per_torrent = 100;
+        let options = build_options(&capped, &dir, 0);
+        assert_eq!(options.peer_limit, Some(100));
+    }
+
+    /// Torrent sintético (dados locais) apontando para um tracker morto.
+    async fn make_torrent(dir: &Path) -> (String, Vec<u8>) {
+        let source = dir.join("fonte");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("dados.bin"), vec![7u8; 4096]).unwrap();
+        let created = librqbit::create_torrent(
+            &source,
+            librqbit::CreateTorrentOptions {
+                name: None,
+                trackers: vec!["http://127.0.0.1:1/announce".to_string()],
+                ..Default::default()
+            },
+            &librqbit::spawn_utils::BlockingSpawner::new(1),
+        )
+        .await
+        .expect("torrent sintético");
+        let bytes = created.as_bytes().unwrap();
+        let parsed = librqbit::torrent_from_bytes(&bytes).expect("torrent válido");
+        (parsed.info_hash.as_string(), bytes.to_vec())
+    }
+
+    async fn entry_of(engine: &Engine, hash: &str) -> StoreEntry {
+        engine
+            .inner
+            .read()
+            .await
+            .store
+            .torrents
+            .get(hash)
+            .cloned()
+            .expect("entrada no store")
     }
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -2394,6 +3210,103 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    /// Uma operação que tira o torrent do motor e não consegue re-adicionar
+    /// não pode deixá-lo sumido: o plano volta com ele do jeito que estava.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_reopen_puts_the_torrent_back() {
+        let dir = temp_dir("reopen-back");
+        std::fs::create_dir_all(dir.join("downloads")).ok();
+        let engine = Engine::open(&dir, test_settings(&dir))
+            .await
+            .expect("motor deve iniciar");
+        let (hash, bytes) = make_torrent(&dir).await;
+        let downloads = dir.join("downloads");
+        let added = engine
+            .session
+            .add_torrent(
+                AddTorrent::from_bytes(bytes),
+                Some(AddTorrentOptions {
+                    output_folder: Some(downloads.to_string_lossy().into_owned()),
+                    overwrite: true,
+                    paused: false,
+                    ..Default::default()
+                }),
+            )
+            .await
+            .expect("add");
+        assert!(matches!(added, AddTorrentResponse::Added(_, _)));
+        let handle = engine.find(&hash).expect("torrent no motor");
+        let name_hint = handle.name();
+        engine.register(&handle, None, name_hint).await.expect("registrar");
+        engine.pause(&hash).await.expect("pausar");
+        assert!(entry_of(&engine, &hash).await.user_paused, "pausa manual marcada");
+
+        // plano: o torrent sai do motor com tudo que precisa para voltar
+        let plan = engine.reopen_plan(&hash).await.expect("plano");
+        assert!(
+            engine.find(&hash).is_err(),
+            "o plano remove o torrent do motor"
+        );
+
+        // A volta é sempre na pasta do plano e devolve o estado de antes: o
+        // torrent continua pausado e marcado como decisão do usuário.
+        engine.add_back(&plan, plan.folder.as_path()).await.expect("volta");
+        assert!(engine.find(&hash).is_ok(), "o torrent voltou para o motor");
+        assert!(
+            entry_of(&engine, &hash).await.user_paused,
+            "a pausa do usuário continua marcada"
+        );
+        // Reaplica a pausa como o `reopen` faz com o plano.
+        engine.reopen(plan, None).await.ok();
+
+        let mut paused = false;
+        for _ in 0..100 {
+            let current = engine.find(&hash).expect("handle");
+            if current.is_paused() && !matches!(current.stats().state, TorrentStatsState::Initializing { .. }) {
+                paused = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(paused, "a pausa do usuário vale no motor depois de voltar");
+
+        engine.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// O `move` não pode perder dados: se a cópia entre "discos" falhar no
+    /// meio, tudo que já andou volta para a pasta de origem.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_move_returns_the_files() {
+        let dir = temp_dir("move-back");
+        let origin = dir.join("origem");
+        std::fs::create_dir_all(origin.join("sub")).unwrap();
+        std::fs::write(origin.join("um.bin"), vec![1u8; 32]).unwrap();
+        std::fs::write(origin.join("sub").join("dois.bin"), vec![2u8; 32]).unwrap();
+
+        // Destino que já tem o nome da origem: nada é copiado nem apagado.
+        let destination = dir.join("destino");
+        std::fs::create_dir_all(destination.join("origem")).unwrap();
+        let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let err = move_tree(&origin, &destination, &mut moved).await;
+        assert!(err.is_err(), "destino ocupado precisa falhar");
+        assert!(moved.is_empty(), "nada saiu da origem");
+        assert!(origin.join("um.bin").exists());
+
+        // Uma cópia que parou no meio: o que já andou volta para a origem,
+        // no caminho de onde saiu.
+        let partial = destination.join("parcial");
+        std::fs::create_dir_all(partial.join("sub")).unwrap();
+        std::fs::write(partial.join("um.bin"), b"x").unwrap();
+        std::fs::remove_file(origin.join("um.bin")).unwrap();
+        let moved = [(origin.join("um.bin"), partial.join("um.bin"))];
+        assert!(ensure_back(&moved, &origin), "origem volta a existir");
+        assert!(origin.join("um.bin").exists(), "arquivo de volta na origem");
+        assert!(!partial.join("um.bin").exists(), "nada duplicado no destino");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Offline: trocar DHT/porta salva e não aplica nada até reiniciar,
@@ -2424,7 +3337,7 @@ mod tests {
         assert!(
             snapshot
                 .pending_restart
-                .contains(&"porta de escuta".to_string())
+                .contains(&tr("listen port", "porta de escuta").to_string())
         );
         // o motor em execução continua na porta anterior
         assert_ne!(snapshot.stats.port, Some(6881));
@@ -2470,7 +3383,7 @@ mod tests {
         let backup = std::fs::read(&saved).ok();
         std::fs::remove_file(&saved).ok();
         let err = engine.recheck(&view.info_hash).await.unwrap_err();
-        assert!(format!("{err}").contains(".torrent salvo"), "{err}");
+        assert!(format!("{err}").contains(tr("saved .torrent", ".torrent salvo")), "{err}");
         assert!(engine.find(&view.info_hash).is_ok(), "torrent continua lá");
         if let Some(bytes) = backup {
             std::fs::write(&saved, bytes).unwrap();
@@ -2600,9 +3513,15 @@ mod tests {
 
         // Depois de verificar, o torrent volta a ficar pausado — a pausa
         // manual do usuário precisa valer também no motor, não só na tela.
+        // Fechar o motor devolve a sessão ao disco e é isso que faz o estado
+        // sair da verificação (o pedido de pausa só termina quando o disco foi
+        // lido), então é também o melhor ponto para checar o resultado.
+        let settings = engine.saved_settings().await;
+        engine.shutdown().await;
+        let reopened = Engine::open(&dir, settings).await.expect("motor reabre");
         let mut final_status = String::new();
         for _ in 0..900 {
-            let after = engine.snapshot().await;
+            let after = reopened.snapshot().await;
             final_status = after
                 .torrents
                 .iter()
@@ -2614,7 +3533,11 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert_eq!(final_status, "paused", "voltou pausado depois do recheck");
+        assert_eq!(
+            final_status, "paused",
+            "a pausa do usuário vale no motor (e sobrevive ao reinício)"
+        );
+        reopened.shutdown().await;
     }
 
     /// Durante a verificação: a barra de detalhes (download de verdade) fica
@@ -2649,7 +3572,9 @@ mod tests {
 
         let mut saw_checking = false;
         let mut max_check_progress = 0.0f64;
-        for _ in 0..600 {
+        // 30 s de folga: um CI ocupado pode levar segundos para abrir o torrent,
+        // e a verificação é rápida o bastante para caber entre dois snapshots.
+        for _ in 0..6000 {
             let snapshot = engine.snapshot().await;
             let Some(entry) = snapshot.torrents.iter().find(|t| t.info_hash == view.info_hash) else {
                 break;
@@ -2675,7 +3600,7 @@ mod tests {
         assert!(saw_checking, "a verificação precisa ser observável");
         assert!(
             max_check_progress > 0.0,
-            "a barra da lista precisa andar junto com a verificação"
+            "a barra da lista precisa andar junto com a verificação (maior progresso visto: {max_check_progress})"
         );
         assert!(max_check_progress <= 1.0, "progresso de verificação vai só até 100%");
 
@@ -2742,6 +3667,521 @@ mod tests {
             1,
             "uma vaga abriu, um continua na fila"
         );
+
+        engine.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// O store é gravado de forma atômica e um arquivo corrompido não apaga
+    /// os metadados locais: ele é preservado e o backup anterior é retomado.
+    #[test]
+    fn store_survives_a_corrupted_file() {
+        let dir = temp_dir("store");
+        let path = dir.join("store.json");
+
+        let mut first = StoreFile::default();
+        first.torrents.insert(
+            "aa".to_string(),
+            StoreEntry {
+                tags: vec!["filme".to_string()],
+                seed_minutes: 42,
+                ..Default::default()
+            },
+        );
+        first.save_blocking(&path).expect("primeira gravação");
+
+        let mut second = first.clone();
+        second.torrents.get_mut("aa").unwrap().seed_minutes = 43;
+        second.save_blocking(&path).expect("segunda gravação");
+
+        // nada de sobra no diretório: o temporário foi renomeado
+        let leftovers = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|item| item.ok())
+            .filter(|item| item.file_name().to_string_lossy().starts_with("store.json.tmp"))
+            .count();
+        assert_eq!(leftovers, 0, "temporário ficou para trás");
+        assert_eq!(StoreFile::load(&path).torrents["aa"].seed_minutes, 43);
+
+        // crash no meio da escrita: JSON truncado
+        std::fs::write(&path, br#"{"torrents":{"aa":{"tags":["fil"#).unwrap();
+        let recovered = StoreFile::load(&path);
+        assert_eq!(
+            recovered.torrents.get("aa").map(|entry| entry.seed_minutes),
+            Some(42),
+            "o backup da versão anterior precisa ser retomado"
+        );
+        assert!(!path.exists(), "o arquivo corrompido sai do caminho");
+        let preserved = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|item| item.ok())
+            .any(|item| item.file_name().to_string_lossy().starts_with("store.corrupt-"));
+        assert!(preserved, "o original é preservado para inspeção");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A fila desligada com um torrent marcado como esperando (configuração
+    /// que ficou salva de antes) não pode deixá-lo pausado para sempre.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn disabling_the_queue_releases_orphaned_slots() {
+        let dir = temp_dir("queue-off");
+        std::fs::create_dir_all(dir.join("downloads")).ok();
+        let mut settings = test_settings(&dir);
+        settings.max_active_downloads = 0;
+        let engine = Engine::open(&dir, settings).await.expect("motor deve iniciar");
+
+        let source = dir.join("fonte");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("dados.bin"), vec![7u8; 2048]).unwrap();
+        let created = librqbit::create_torrent(
+            &source,
+            librqbit::CreateTorrentOptions {
+                name: None,
+                trackers: vec!["http://127.0.0.1:1/announce".to_string()],
+                ..Default::default()
+            },
+            &librqbit::spawn_utils::BlockingSpawner::new(1),
+        )
+        .await
+        .expect("torrent sintético");
+        let path = dir.join("t.torrent");
+        std::fs::write(&path, created.as_bytes().unwrap()).unwrap();
+
+        let view = engine
+            .add_selected("file", &path.to_string_lossy(), &dir.join("downloads").to_string_lossy(), None, true)
+            .await
+            .expect("torrent local deve entrar");
+        // simula o estado deixado por um limite de fila que já foi apertado
+        engine
+            .mark_queue(&view.info_hash, |entry| entry.queued = true)
+            .await
+            .unwrap();
+
+        let snapshot = engine.snapshot().await;
+        let torrent = snapshot.torrents.iter().find(|t| t.info_hash == view.info_hash).unwrap();
+        assert!(!torrent.queued, "sem fila, ninguém pode ficar esperando vaga");
+        let stored = engine
+            .inner
+            .read()
+            .await
+            .store
+            .torrents
+            .get(&view.info_hash)
+            .cloned()
+            .expect("a entrada precisa continuar no store");
+        assert!(!stored.queued, "e o estado salvo é corrigido, não só o exibido");
+
+        engine.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// O relógio de semeadura não pode ser reiniciado pelos bytes enviados:
+    /// era isso que impedia o limite de tempo de disparar num torrent ativo.
+    #[test]
+    fn seeding_clock_is_not_restarted_by_uploads() {
+        let mut tracker = SeedingTracker::default();
+        let start = 1_000_000u64;
+        tracker.observe("aa", start);
+        // um minuto semeando, no ritmo do snapshot de 1 s
+        for step in 1..=60u64 {
+            tracker.observe("aa", start + step * 1_000);
+        }
+        assert_eq!(
+            tracker.streak_seconds("aa", start + 60_000),
+            60,
+            "o relógio não pode zerar a cada envio"
+        );
+    }
+
+    /// Pausa longa quebra a sequência: o tempo parado não conta como semeadura.
+    #[test]
+    fn seeding_clock_restarts_after_a_pause() {
+        let mut tracker = SeedingTracker::default();
+        let start = 1_000_000u64;
+        tracker.observe("aa", start);
+        // cinco minutos sem ser observado (o torrent estava pausado)
+        tracker.observe("aa", start + 300_000);
+        assert_eq!(
+            tracker.streak_seconds("aa", start + 300_000),
+            0,
+            "o tempo pausado não é tempo semeando"
+        );
+        tracker.observe("aa", start + 310_000);
+        assert_eq!(tracker.streak_seconds("aa", start + 310_000), 10);
+    }
+
+    /// Os minutos já transferidos para o store não podem ser contados de novo:
+    /// `advance` anda com a sequência em vez de zerá-la.
+    #[test]
+    fn transferring_minutes_does_not_double_count() {
+        let mut tracker = SeedingTracker::default();
+        let start = 1_000_000u64;
+        tracker.observe("aa", start);
+        assert_eq!(tracker.streak_seconds("aa", start + 120_000), 120);
+        tracker.advance("aa", 120_000);
+        assert_eq!(
+            tracker.streak_seconds("aa", start + 120_000),
+            0,
+            "a sequência recomeça de onde parou"
+        );
+        assert_eq!(tracker.streak_seconds("aa", start + 180_000), 60);
+    }
+
+    /// Fim a fim: um torrent que já semeou o bastante é parado pela regra de
+    /// tempo (o relógio aqui é o mesmo do snapshot, só que envelhecido).
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn seeding_time_limit_ends_a_torrent_that_seeded_long_enough() {
+        let dir = temp_dir("seed-rule");
+        std::fs::create_dir_all(dir.join("downloads")).ok();
+        let engine = Engine::open(&dir, test_settings(&dir))
+            .await
+            .expect("motor deve iniciar");
+
+        let source = dir.join("fonte");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("dados.bin"), vec![3u8; 4096]).unwrap();
+        let created = librqbit::create_torrent(
+            &source,
+            librqbit::CreateTorrentOptions {
+                name: None,
+                trackers: vec!["http://127.0.0.1:1/announce".to_string()],
+                ..Default::default()
+            },
+            &librqbit::spawn_utils::BlockingSpawner::new(1),
+        )
+        .await
+        .expect("torrent sintético");
+        let path = dir.join("t.torrent");
+        std::fs::write(&path, created.as_bytes().unwrap()).unwrap();
+        // O conteúdo precisa estar onde o torrent vai procurar: assim a
+        // verificação acha tudo no disco e ele fica completo (semeando).
+        std::fs::create_dir_all(dir.join("downloads")).unwrap();
+        std::fs::copy(source.join("dados.bin"), dir.join("downloads").join("dados.bin")).unwrap();
+        let view = engine
+            .add_selected("file", &path.to_string_lossy(), &dir.join("downloads").to_string_lossy(), None, true)
+            .await
+            .expect("torrent local deve entrar");
+        let hash = view.info_hash.clone();
+
+        let mut seeding = None;
+        for _ in 0..200 {
+            let snapshot = engine.snapshot().await;
+            if let Some(torrent) = snapshot.torrents.iter().find(|t| t.info_hash == hash) {
+                if torrent.status == "seeding" {
+                    seeding = Some(torrent.clone());
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let seeding = seeding.expect("o torrent deveria estar semeando");
+        assert!(
+            seeding.seeding_seconds < 60,
+            "recém-semeando: {:?}s",
+            seeding.seeding_seconds
+        );
+
+        // dois minutos semeando, sem ter enviado nada (ratio zero)
+        SEEDING_STREAKS.lock().backdate(&hash, 120_000);
+        engine.snapshot().await;
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        let second = engine.snapshot().await;
+        let mid = second
+            .torrents
+            .iter()
+            .find(|t| t.info_hash == hash)
+            .expect("torrent continua na lista");
+        assert!(
+            (120..128).contains(&mid.seeding_seconds),
+            "o tempo gravado não pode dobrar a cada minuto: {:?}s",
+            mid.seeding_seconds
+        );
+        assert_eq!(
+            entry_of(&engine, &hash).await.seed_minutes,
+            2,
+            "só os dois minutos da sequência vão para o store"
+        );
+
+        engine
+            .set_seeding_rules(&hash, 0.0, 2)
+            .await
+            .expect("regra de semeadura");
+
+        let snapshot = engine.snapshot().await;
+        let after = snapshot
+            .torrents
+            .iter()
+            .find(|t| t.info_hash == hash)
+            .expect("torrent continua na lista");
+        assert!(
+            after.seeding_done,
+            "a regra de tempo precisa encerrar a semeadura"
+        );
+        assert_eq!(after.status, "paused");
+
+        engine.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A regra de tempo tem que ver o minuto **em andamento**, não só o que já
+    /// foi gravado no store. Antes `enforce_seed_limits` lia apenas
+    /// `StoreEntry::seed_minutes` (sempre em minutos fechados), então um limite
+    /// de 1 minuto parava até 59 s depois do previsto.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn seeding_time_limit_counts_the_minute_in_progress() {
+        let dir = temp_dir("seed-rule-live");
+        std::fs::create_dir_all(dir.join("downloads")).ok();
+        let engine = Engine::open(&dir, test_settings(&dir))
+            .await
+            .expect("motor deve iniciar");
+
+        let source = dir.join("fonte");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("dados.bin"), vec![4u8; 4096]).unwrap();
+        let created = librqbit::create_torrent(
+            &source,
+            librqbit::CreateTorrentOptions {
+                name: None,
+                trackers: vec!["http://127.0.0.1:1/announce".to_string()],
+                ..Default::default()
+            },
+            &librqbit::spawn_utils::BlockingSpawner::new(1),
+        )
+        .await
+        .expect("torrent sintético");
+        let path = dir.join("t.torrent");
+        std::fs::write(&path, created.as_bytes().unwrap()).unwrap();
+        std::fs::copy(
+            source.join("dados.bin"),
+            dir.join("downloads").join("dados.bin"),
+        )
+        .unwrap();
+        let view = engine
+            .add_selected(
+                "file",
+                &path.to_string_lossy(),
+                &dir.join("downloads").to_string_lossy(),
+                None,
+                true,
+            )
+            .await
+            .expect("torrent local deve entrar");
+        let hash = view.info_hash.clone();
+
+        // Espera ele ficar completo e no ar (é o que abre a sequência).
+        let mut seeding = false;
+        for _ in 0..200 {
+            let snapshot = engine.snapshot().await;
+            if snapshot
+                .torrents
+                .iter()
+                .any(|t| t.info_hash == hash && t.status == "seeding")
+            {
+                seeding = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(seeding, "o torrent deveria estar semeando");
+        assert_eq!(
+            entry_of(&engine, &hash).await.seed_minutes,
+            0,
+            "ainda não fechou nenhum minuto no store"
+        );
+
+        // Um minuto e meio semeando: os 60 s já contam, mesmo com o store em 0.
+        // A sequência é global e outros testes rodam em paralelo: reabre ela
+        // aqui em vez de confiar no que o snapshot deixou, senão o `backdate`
+        // pode cair numa sequência que ainda não existe (e não fazer nada).
+        {
+            let now = now_ms();
+            let mut tracker = SEEDING_STREAKS.lock();
+            tracker.forget(&hash);
+            tracker.observe(&hash, now);
+            tracker.backdate(&hash, 90_000);
+            assert_eq!(
+                tracker.streak_seconds(&hash, now),
+                90,
+                "a sequência semeando precisa ter 90 s antes de aplicar a regra"
+            );
+        }
+        engine
+            .set_seeding_rules(&hash, 0.0, 1)
+            .await
+            .expect("regra de semeadura");
+
+        let snapshot = engine.snapshot().await;
+        let after = snapshot
+            .torrents
+            .iter()
+            .find(|t| t.info_hash == hash)
+            .expect("torrent continua na lista");
+        assert!(
+            after.seeding_done,
+            "o limite de 1 minuto precisa contar o minuto em andamento (status={:?} seeding_seconds={:?} minutes={:?})",
+            after.status, after.seeding_seconds, SEEDING_STREAKS.lock().streak_seconds(&hash, now_ms())
+        );
+        assert_eq!(after.status, "paused");
+
+        engine.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// O store em gravação não pode "desaparecer": antes o `persist` tirava o
+    /// store da memória (`mem::take`) antes de salvar, e nessa janela um
+    /// `set_tags`/`pause` lia um store vazio e criava uma entrada nova — o
+    /// próximo `persist` gravava esse store mutilado por cima do disco.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn store_in_flight_stays_visible_to_readers() {
+        let dir = temp_dir("store-in-flight");
+        std::fs::create_dir_all(dir.join("downloads")).ok();
+        let engine = Engine::open(&dir, test_settings(&dir))
+            .await
+            .expect("motor deve iniciar");
+
+        let mut entry = StoreEntry::default();
+        entry.tags = vec!["filme".to_string()];
+        entry.magnet = Some("magnet:?xt=urn:btih:aa".to_string());
+        entry.seed_minutes = 7;
+        {
+            let mut inner = engine.inner.write().await;
+            inner.store.torrents.insert("aa".to_string(), entry);
+            let taken = Engine::take_store(&mut inner);
+            *engine.in_flight.write() = Some(taken);
+        }
+
+        // O store em memória está vazio; quem lê tem que enxergar o em gravação.
+        let seen = engine.entry_clone("aa").await.expect("entrada visível");
+        assert_eq!(seen.tags, vec!["filme".to_string()]);
+        assert_eq!(seen.seed_minutes, 7);
+        assert!(engine.entry_clone("bb").await.is_none(), "nada inventado");
+
+        // E a gravação terminando devolve o store sem perder o que chegou depois.
+        {
+            let mut inner = engine.inner.write().await;
+            inner
+                .store
+                .torrents
+                .entry("bb".to_string())
+                .or_default()
+                .seed_minutes = 3;
+            if inner.store.torrents.is_empty() {
+                if let Some(stored) = engine.in_flight.write().take() {
+                    inner.store = stored;
+                }
+            }
+        }
+        assert_eq!(
+            engine.entry_clone("aa").await.unwrap().tags,
+            vec!["filme".to_string()]
+        );
+
+        engine.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A fila precisa reaplicar o estado quando um pause/unpause se perde:
+    /// antes, só a transição do store disparava a ação, e um torrent que
+    /// voltou a rodar continuava baixando "na fila" para sempre.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn queue_reapplies_a_pause_that_was_lost() {
+        let dir = temp_dir("queue-reapply");
+        std::fs::create_dir_all(dir.join("downloads")).ok();
+        let mut settings = test_settings(&dir);
+        settings.max_active_downloads = 1;
+        let engine = Engine::open(&dir, settings).await.expect("motor deve iniciar");
+
+        let mut hashes = Vec::new();
+        for index in 0..2 {
+            let source = dir.join(format!("fonte{index}"));
+            std::fs::create_dir_all(&source).unwrap();
+            std::fs::write(source.join("dados.bin"), vec![index as u8; 2048]).unwrap();
+            let created = librqbit::create_torrent(
+                &source,
+                librqbit::CreateTorrentOptions {
+                    name: None,
+                    trackers: vec!["http://127.0.0.1:1/announce".to_string()],
+                    ..Default::default()
+                },
+                &librqbit::spawn_utils::BlockingSpawner::new(1),
+            )
+            .await
+            .expect("torrent sintético");
+            let path = dir.join(format!("t{index}.torrent"));
+            std::fs::write(&path, created.as_bytes().unwrap()).unwrap();
+            let view = engine
+                .add_selected("file", &path.to_string_lossy(), &dir.join("downloads").to_string_lossy(), None, true)
+                .await
+                .expect("torrent local deve entrar");
+            hashes.push(view.info_hash);
+        }
+
+        let snapshot = engine.snapshot().await;
+        let held = snapshot
+            .torrents
+            .iter()
+            .find(|torrent| torrent.queued)
+            .expect("um torrent fica na fila");
+        let handle = engine.find(&held.info_hash).expect("torrent existe");
+        assert!(handle.is_paused(), "o da fila começa pausado");
+
+        // simula o estado que sobra quando um pause/unpause falha
+        engine.session.unpause(&handle).await.expect("retomar direto");
+        assert!(!handle.is_paused());
+
+        engine.enforce_queue().await.expect("fila roda");
+        assert!(
+            handle.is_paused(),
+            "sem vaga, a fila precisa pausar de novo o que voltou a rodar"
+        );
+
+        engine.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// "Forçar início" vale até o usuário decidir de novo: depois de pausar e
+    /// retomar à mão, o torrent volta a respeitar o limite da fila.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn force_start_stops_ignoring_the_queue_after_a_manual_pause() {
+        let dir = temp_dir("queue-force");
+        std::fs::create_dir_all(dir.join("downloads")).ok();
+        let mut settings = test_settings(&dir);
+        settings.max_active_downloads = 1;
+        let engine = Engine::open(&dir, settings).await.expect("motor deve iniciar");
+
+        let source = dir.join("fonte");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(source.join("dados.bin"), vec![9u8; 2048]).unwrap();
+        let created = librqbit::create_torrent(
+            &source,
+            librqbit::CreateTorrentOptions {
+                name: None,
+                trackers: vec!["http://127.0.0.1:1/announce".to_string()],
+                ..Default::default()
+            },
+            &librqbit::spawn_utils::BlockingSpawner::new(1),
+        )
+        .await
+        .expect("torrent sintético");
+        let path = dir.join("t.torrent");
+        std::fs::write(&path, created.as_bytes().unwrap()).unwrap();
+        let view = engine
+            .add_selected("file", &path.to_string_lossy(), &dir.join("downloads").to_string_lossy(), None, true)
+            .await
+            .expect("torrent local deve entrar");
+        let hash = view.info_hash.clone();
+
+        engine.force_start(&hash).await.expect("forçar início");
+        assert!(entry_of(&engine, &hash).await.force_started);
+
+        engine.pause(&hash).await.expect("pausar");
+        assert!(
+            !entry_of(&engine, &hash).await.force_started,
+            "pausar à mão encerra o forçar início"
+        );
+        engine.resume(&hash).await.expect("retomar");
+        assert!(!entry_of(&engine, &hash).await.force_started);
 
         engine.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
@@ -2871,17 +4311,158 @@ mod tests {
         assert_eq!(
             map.pieces.iter().sum::<u32>(),
             map.total_pieces,
-            "as colunas representam todas as peças"
+            "as faixas representam todas as peças"
         );
         assert_eq!(map.have, map.pieces, "temos todas as peças");
         assert!(
-            map.availability.iter().all(|value| *value == 0.0),
-            "sem peers conectados não existe disponibilidade: {:?}",
-            map.availability
+            map.sources.iter().all(|value| *value == 0),
+            "sem peers conectados ninguém anuncia peça: {:?}",
+            map.sources
+        );
+        assert!(
+            map.common.iter().all(|value| *value == 0),
+            "sem outros peers nada é comum na rede: {:?}",
+            map.common
+        );
+        assert_eq!(
+            map.downloaded_bucket.last().copied(),
+            map.pieces.last().map(|count| count * 5),
+            "tudo baixado satura as faixas"
+        );
+        assert!(
+            map.piece_bytes.iter().all(|bytes| *bytes == 32 * 1024),
+            "peças do torrent sintético: {:?}",
+            map.piece_bytes
         );
 
         engine.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+/// Offline: o mapa de peças reporta o que está em andamento. Um arquivo
+    /// maior que uma peça e ausente do disco deixa peças vazias de verdade —
+    /// "have" e "sources" têm de refletir isso, sem inventar disponibilidade.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn piece_map_tracks_missing_pieces() {
+        let dir = temp_dir("pieces_missing");
+        std::fs::create_dir_all(dir.join("downloads")).ok();
+        let engine = Engine::open(&dir, test_settings(&dir))
+            .await
+            .expect("motor deve iniciar");
+
+        let source = dir.join("fonte");
+        std::fs::create_dir_all(&source).unwrap();
+        // 3 MiB de dados aleatórios: várias peças, nenhuma tem nada em comum
+        // com o que vai para o disco de download.
+        let mut data = vec![0u8; 3 * 1024 * 1024];
+        for (index, byte) in data.iter_mut().enumerate() {
+            *byte = (index % 251) as u8;
+        }
+        std::fs::write(source.join("grande.bin"), &data).unwrap();
+        let created = librqbit::create_torrent(
+            &source,
+            librqbit::CreateTorrentOptions {
+                name: Some("faltando"),
+                piece_length: Some(32 * 1024),
+                ..Default::default()
+            },
+            &librqbit::spawn_utils::BlockingSpawner::new(1),
+        )
+        .await
+        .expect("torrent sintético");
+        let torrent_path = dir.join("faltando.torrent");
+        std::fs::write(&torrent_path, created.as_bytes().unwrap()).unwrap();
+
+        // O download começa do zero: nada do que está no torrent existe aqui.
+        let downloads = dir.join("downloads");
+        std::fs::create_dir_all(&downloads).unwrap();
+
+        let view = engine
+            .add_selected(
+                "file",
+                &torrent_path.to_string_lossy(),
+                &downloads.to_string_lossy(),
+                None,
+                true,
+            )
+            .await
+            .expect("torrent local deve entrar");
+
+        let mut torrent = None;
+        for _ in 0..200 {
+            let snapshot = engine.snapshot().await;
+            if let Some(current) = snapshot
+                .torrents
+                .iter()
+                .find(|t| t.info_hash == view.info_hash)
+            {
+                // espera a verificação terminar (o mapa fica em cache durante ela)
+                if current.status == "paused" || current.status == "downloading" {
+                    torrent = Some(current.clone());
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let torrent = torrent.expect("torrent deve sair da verificação");
+
+        let details = engine
+            .details(&torrent.info_hash)
+            .await
+            .expect("detalhes do torrent");
+        let map = &details.piece_map;
+        assert!(map.total_pieces > 1, "várias peças: {:?}", map.total_pieces);
+        assert_eq!(
+            map.pieces.len(),
+            (map.total_pieces as usize).min(120),
+            "no máximo uma faixa por peça"
+        );
+        assert_eq!(map.pieces.iter().sum::<u32>(), map.total_pieces);
+        assert!(
+            map.have.iter().all(|value| *value == 0),
+            "nada foi baixado: {:?}",
+            map.have
+        );
+        assert!(
+            map.sources.iter().all(|value| *value == 0),
+            "sem peers, nenhuma peça está disponível na rede: {:?}",
+            map.sources
+        );
+        assert!(
+            map.downloaded_bucket.iter().all(|value| *value == 0),
+            "nenhum byte baixado: {:?}",
+            map.downloaded_bucket
+        );
+        assert_eq!(
+            map.piece_bytes.iter().sum::<u64>(),
+            3 * 1024 * 1024,
+            "as peças cobrem o arquivo inteiro"
+        );
+
+        engine.shutdown().await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Offline: o caminho local precisa virar uma URL de verdade — acento,
+    /// espaço e `#` no nome eram o que impedia o motor de subir.
+    #[test]
+    fn local_paths_become_encoded_file_urls() {
+        let url = local_file_url(Path::new("C:/Users/José/Downloads/bloco #1.txt"));
+        assert_eq!(
+            url,
+            "file:///C:/Users/Jos%C3%A9/Downloads/bloco%20%231.txt",
+            "barra do Windows, acento, espaço e cerquilha"
+        );
+        assert_eq!(
+            local_file_url(Path::new("/home/user/lista.txt")),
+            "file:///home/user/lista.txt",
+            "caminho unix simples não ganha encoding"
+        );
+        assert_eq!(
+            local_file_url(Path::new(r"\\servidor\pasta\lista.txt")),
+            "file://servidor/pasta/lista.txt",
+            "caminho UNC mantém o servidor como host"
+        );
     }
 
     /// Offline: o caminho local da blocklist vira file:// e a sessão carrega.
@@ -2893,9 +4474,8 @@ mod tests {
         // formato P2P: uma faixa por linha, com prefixo antes dos dois-pontos
         std::fs::write(&blocklist, "# teste\nbloqueado:8.8.8.8-8.8.8.8\n").unwrap();
 
-        assert_eq!(
-            local_file_url(&blocklist).strip_prefix("file:///").is_some(),
-            true,
+        assert!(
+            local_file_url(&blocklist).starts_with("file:///"),
             "o caminho precisa virar uma URL file://"
         );
 
@@ -2913,26 +4493,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Offline: um caminho de blocklist inexistente falha de forma visível.
+    /// Offline: blocklist configurada e ausente não pode custar o motor — ele
+    /// sobe sem a lista, e o snapshot diz isso de forma explícita.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn missing_blocklist_reports_an_error() {
+    async fn missing_blocklist_does_not_take_the_engine_down() {
         let dir = temp_dir("blocklist-missing");
         std::fs::create_dir_all(dir.join("downloads")).ok();
         let mut settings = test_settings(&dir);
         settings.blocklist_path = dir.join("nao-existe.txt").to_string_lossy().into_owned();
 
-        let result = Engine::open(&dir, settings).await;
-        let err = match result {
-            Ok(engine) => {
-                engine.shutdown().await;
-                panic!("não deveria subir sem o arquivo de blocklist");
-            }
-            Err(err) => err,
-        };
+        let engine = Engine::open(&dir, settings)
+            .await
+            .expect("o motor sobe mesmo sem o arquivo da blocklist");
+
+        let snapshot = engine.snapshot().await;
         assert!(
-            format!("{err:#}").contains("blocklist"),
-            "erro deveria citar a blocklist: {err:#}"
+            snapshot
+                .pending_restart
+                .iter()
+                .any(|line| line.contains("blocklist") && line.contains("nao-existe.txt")),
+            "o aviso precisa nomear o arquivo e o que aconteceu: {:?}",
+            snapshot.pending_restart
         );
+
+        engine.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 

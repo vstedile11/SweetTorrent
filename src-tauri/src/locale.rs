@@ -34,6 +34,27 @@ pub fn tr(en: &'static str, pt: &'static str) -> &'static str {
     }
 }
 
+/// Escolhe o template pelo idioma e formata. É o `tr` das mensagens que
+/// carregam dados no meio (caminho, porta, erro original), onde a string
+/// estática não alcança. Os dois lados usam os mesmos marcadores.
+#[macro_export]
+macro_rules! trf {
+    ($en:literal, $pt:literal $(,)?) => {
+        if $crate::locale::is_pt() {
+            ::std::format!($pt)
+        } else {
+            ::std::format!($en)
+        }
+    };
+    ($en:literal, $pt:literal, $($args:tt)+) => {
+        if $crate::locale::is_pt() {
+            ::std::format!($pt, $($args)+)
+        } else {
+            ::std::format!($en, $($args)+)
+        }
+    };
+}
+
 /// Um decimal com a vírgula do português (1,2) ou o ponto do inglês (1.2).
 pub fn decimal(value: f64) -> String {
     let text = format!("{value:.1}");

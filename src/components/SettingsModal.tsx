@@ -10,14 +10,17 @@ import {
   RotateCcw,
   Loader2,
   ShieldAlert,
+  Link2,
 } from 'lucide-react';
 import { useAppStore, defaultSettings, defaultUi, type UiSettings } from '../store/appStore';
 import { useT } from '../i18n/useT';
 import { LOCALE_OPTIONS, type Locale } from '../i18n';
+import { THEME_OPTIONS, applyTheme, type Theme } from '../lib/theme';
 import { Select } from './Select';
-import type { Settings } from '../lib/types';
+import { engineApi } from '../lib/engine';
+import type { LinkStatus, Settings } from '../lib/types';
 
-type CatId = 'behavior' | 'downloads' | 'connection' | 'speed' | 'bittorrent';
+type CatId = 'behavior' | 'downloads' | 'connection' | 'speed' | 'bittorrent' | 'link';
 
 const catIds: { id: CatId; icon: typeof Folder }[] = [
   { id: 'behavior', icon: SlidersHorizontal },
@@ -25,6 +28,7 @@ const catIds: { id: CatId; icon: typeof Folder }[] = [
   { id: 'connection', icon: Network },
   { id: 'speed', icon: Gauge },
   { id: 'bittorrent', icon: Globe },
+  { id: 'link', icon: Link2 },
 ];
 
 function Group({ children }: { children: React.ReactNode }) {
@@ -44,7 +48,7 @@ function Row({ label, hint, children }: { label: string; hint?: string; children
   return (
     <div className="flex items-center justify-between gap-5 py-3.5">
       <div className="min-w-0">
-        <div className="text-[12px] font-medium text-[#dfe4ea]">{label}</div>
+        <div className="text-[12px] font-medium text-fg-hi">{label}</div>
         {hint && <div className="mt-0.5 text-[10.5px] text-[var(--text-faint)]">{hint}</div>}
       </div>
       <div className="shrink-0">{children}</div>
@@ -66,7 +70,7 @@ function Toggle({ checked, onChange }: { checked: boolean; onChange: (v: boolean
     >
       <span
         className={
-          'inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ' +
+          'inline-block h-3.5 w-3.5 rounded-full bg-paper shadow-[0_1px_3px_var(--switch-shadow)] transition-transform ' +
           (checked ? 'translate-x-[19px]' : 'translate-x-[3px]')
         }
       />
@@ -80,21 +84,33 @@ function NumberInput({
   min = 0,
   max,
   suffix,
+  scale = 1,
+  step,
 }: {
   value: number;
   onChange: (v: number) => void;
   min?: number;
   max?: number;
   suffix?: string;
+  /** Fator entre a unidade exibida e a guardada: Mb/s ⇄ KB/s = 128. */
+  scale?: number;
+  step?: number;
 }) {
+  const shown = scale === 1 ? value : Math.round((value / scale) * 100) / 100;
   return (
-    <div className="flex items-center gap-2">
+    // shrink-0: o grupo caixa+unidade nunca é espremido pelo rótulo, senão as
+    // duas linhas de limite saem desalinhadas entre si.
+    <div className="flex shrink-0 items-center gap-2">
       <input
         type="number"
-        min={min}
-        max={max}
-        value={value}
-        onChange={(e) => onChange(Number(e.target.value))}
+        min={scale === 1 ? min : min / scale}
+        max={max === undefined ? undefined : max / scale}
+        step={step}
+        value={shown}
+        onChange={(e) => {
+          const n = Number(e.target.value);
+          onChange(scale === 1 ? n : Math.max(0, Math.round(n * scale)));
+        }}
         className="input h-8 w-24 text-right text-[12px] tabular-nums"
       />
       {suffix && <span className="w-10 text-[10.5px] text-[var(--text-faint)]">{suffix}</span>}
@@ -121,12 +137,17 @@ export function SettingsModal() {
   const pendingRestart = useAppStore((s) => s.pendingRestart);
   const restartEngine = useAppStore((s) => s.restartEngine);
   const applyLiveSettings = useAppStore((s) => s.applyLiveSettings);
+  // O snapshot mistura duas coisas em pendingRestart: o que espera reinício e
+  // avisos já resolvidos (blocklist ausente — o motor subiu sem ela).
+  const restartItems = pendingRestart.filter((item) => !item.toLowerCase().includes('blocklist'));
+  const notices = pendingRestart.filter((item) => item.toLowerCase().includes('blocklist'));
 
   const [draft, setDraft] = useState<Settings>(settings);
   const [draftUi, setDraftUi] = useState<UiSettings>(ui);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [cat, setCat] = useState<CatId>('behavior');
+  const [linkStatus, setLinkStatus] = useState<LinkStatus | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -134,6 +155,7 @@ export function SettingsModal() {
       setDraftUi(ui);
       setSaving(false);
       setError(null);
+      void engineApi.getLinkStatus().then(setLinkStatus).catch(() => setLinkStatus(null));
     }
     // Os snapshots chegam a cada segundo; só reiniciamos o rascunho ao abrir.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -148,6 +170,13 @@ export function SettingsModal() {
     return () => window.removeEventListener('keydown', onKey);
   }, [open, close, saving]);
 
+  // A prévia de tema não pode vazar: ao fechar sem salvar, volta o tema
+  // gravado. Quando o usuário salvou, o gravado já é o escolhido e nada muda.
+  const committedTheme = ui.theme;
+  useEffect(() => {
+    if (!open) applyTheme(committedTheme);
+  }, [open, committedTheme]);
+
   if (!open) return null;
 
   const catLabel: Record<CatId, string> = {
@@ -156,6 +185,7 @@ export function SettingsModal() {
     connection: t.connection,
     speed: t.speed,
     bittorrent: t.bittorrent,
+    link: t.linkCategory,
   };
 
   const set = <K extends keyof Settings>(key: K, value: Settings[K]) =>
@@ -182,11 +212,18 @@ export function SettingsModal() {
   const liveKeys: (keyof Settings)[] = ['maxActiveDownloads'];
   const restartNeeded = restartKeys.some((key) => draft[key] !== settings[key]);
   const liveChanged = liveKeys.some((key) => draft[key] !== settings[key]);
+  const hasSettingsChanges = JSON.stringify(draft) !== JSON.stringify(settings);
+  const hasUiChanges = JSON.stringify(draftUi) !== JSON.stringify(ui);
+  const hasChanges = hasSettingsChanges || hasUiChanges;
 
   const save = async (restart = restartNeeded) => {
     setError(null);
     if (!draft.downloadDir.trim()) {
       setError(t.chooseDownloadFolderError);
+      return;
+    }
+    if (draft.linkEnabled && !/^[0-9]{4,6}$/.test(draft.linkToken.trim())) {
+      setError(t.linkPasswordRequired);
       return;
     }
     setSaving(true);
@@ -199,7 +236,7 @@ export function SettingsModal() {
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-6">
-      <div className="absolute inset-0 bg-black/60 backdrop-blur-[2px]" onClick={() => !saving && close()} />
+      <div className="absolute inset-0 scrim backdrop-blur-[2px]" onClick={() => !saving && close()} />
       <div className="panel fade-slide-in relative z-10 flex h-[560px] w-[860px] max-w-[92vw] flex-col overflow-hidden shadow-modal">
         <button
           className="btn-icon absolute right-3 top-3 z-20 !h-7 !w-7"
@@ -212,7 +249,7 @@ export function SettingsModal() {
         <div className="flex min-h-0 flex-1">
           {/* barra lateral de categorias */}
           <nav className="flex w-[172px] shrink-0 flex-col gap-0.5 border-r border-line bg-panel-2/40 p-2">
-            <h2 className="px-2.5 pb-2 pt-1 text-[12px] font-semibold tracking-tight text-white">{t.settingsTitle}</h2>
+            <h2 className="px-2.5 pb-2 pt-1 text-[12px] font-semibold tracking-tight text-paper">{t.settingsTitle}</h2>
             {catIds.map((c) => {
               const Icon = c.icon;
               const on = c.id === cat;
@@ -223,7 +260,7 @@ export function SettingsModal() {
                   onClick={() => setCat(c.id)}
                   className={
                     'relative flex items-center gap-2.5 overflow-hidden whitespace-nowrap rounded-[10px] px-2.5 py-2 text-[12.5px] transition-colors duration-150 ' +
-                    (on ? 'bg-accent/10 text-white' : 'text-[var(--text-muted)] hover:bg-panel-2 hover:text-[#dfe4ea]')
+                    (on ? 'bg-accent/10 text-paper' : 'text-[var(--text-muted)] hover:bg-row-hover hover:text-fg-hi')
                   }
                 >
                   {on && (
@@ -241,6 +278,25 @@ export function SettingsModal() {
             <div className="w-full space-y-4">
               {cat === 'behavior' && (
                 <Group>
+                  <Sub>{t.theme}</Sub>
+                  <Row label={t.theme} hint={t.themeHint}>
+                    <Select
+                      value={draftUi.theme}
+                      options={THEME_OPTIONS.map((value) => ({
+                        value,
+                        label:
+                          value === 'system' ? t.themeSystem : value === 'light' ? t.themeLight : t.themeDark,
+                      }))}
+                      onChange={(v) => {
+                        const next = v as Theme;
+                        setDraftUi((u) => ({ ...u, theme: next }));
+                        // prévia imediata: tema se escolhe vendo, não descrevendo
+                        applyTheme(next);
+                      }}
+                      className='h-8 w-[180px] text-[12px]'
+                      ariaLabel={t.theme}
+                    />
+                  </Row>
                   <Sub>{t.language}</Sub>
                   <Row label={t.language} hint={t.languageHint}>
                     <Select
@@ -397,7 +453,9 @@ export function SettingsModal() {
                       value={draft.maxDownloadSpeed}
                       onChange={(v) => set('maxDownloadSpeed', Math.max(0, v || 0))}
                       min={0}
-                      suffix="KB/s"
+                      scale={128}
+                      step={0.5}
+                      suffix="Mb/s"
                     />
                   </Row>
                   <Row label={t.uploadLimit} hint={t.unlimitedHint}>
@@ -405,7 +463,9 @@ export function SettingsModal() {
                       value={draft.maxUploadSpeed}
                       onChange={(v) => set('maxUploadSpeed', Math.max(0, v || 0))}
                       min={0}
-                      suffix="KB/s"
+                      scale={128}
+                      step={0.5}
+                      suffix="Mb/s"
                     />
                   </Row>
                 </Group>
@@ -470,17 +530,26 @@ export function SettingsModal() {
                     {stats.dhtNodes !== null ? t.dhtNodes(stats.dhtNodes) : ''}
                   </p>
                   {pendingRestart.length > 0 && (
-                    <div className="max-w-[480px] rounded-lg border border-amber-400/25 bg-amber-400/[0.07] px-3 py-2.5 text-[11.5px] text-amber-200/90">
+                    <div className="max-w-[480px] rounded-lg border border-amber/25 bg-amber/[0.07] px-3 py-2.5 text-[11.5px] text-amber-ink">
                       <div className="flex items-start gap-2">
                         <ShieldAlert size={13} className="mt-[1px] shrink-0" />
                         <div className="space-y-1">
-                          <p>{t.pendingRestartTitle(pendingRestart.join(', '))}</p>
-                          <p className="text-[var(--text-faint)]">{t.pendingRestartHint}</p>
+                          {/* A blocklist ausente já está resolvida: o motor subiu sem ela, então não há o que reiniciar. */}
+                          {restartItems.length > 0 ? (
+                            <>
+                              <p>{t.pendingRestartTitle(restartItems.join(', '))}</p>
+                              <p className="text-[var(--text-faint)]">{t.pendingRestartHint}</p>
+                            </>
+                          ) : (
+                            <p>{notices.join(' · ')}</p>
+                          )}
                         </div>
                       </div>
-                      <button className="btn-ghost mt-2 !h-7 !text-[11.5px]" onClick={() => void restartEngine()}>
-                        {t.restartEngineNow}
-                      </button>
+                      {restartItems.length > 0 && (
+                        <button className="btn-ghost mt-2 !h-7 !text-[11.5px]" onClick={() => void restartEngine()}>
+                          {t.restartEngineNow}
+                        </button>
+                      )}
                     </div>
                   )}
                 </>
@@ -494,6 +563,110 @@ export function SettingsModal() {
                   </Row>
                   <Row label={t.lsdLabel} hint={t.lsdHint}>
                     <Toggle checked={draft.lsd} onChange={(v) => set('lsd', v)} />
+                  </Row>
+                </Group>
+              )}
+
+              {cat === 'link' && (
+                <Group>
+                  <Sub>{t.linkCategory}</Sub>
+                  <Row label={t.linkEnable} hint={t.linkEnableHint}>
+                    <Toggle checked={draft.linkEnabled} onChange={(v) => set('linkEnabled', v)} />
+                  </Row>
+
+                  {(() => {
+                    const port = draft.linkPort || 8765;
+                    const scheme = draft.linkHttps ? 'https' : 'http';
+                    const lanHost = linkStatus?.lanUrl ? new URL(linkStatus.lanUrl).hostname : null;
+                    const localOrigin = `${scheme}://localhost:${port}`;
+                    // URL limpa: sem token e sem senha — a página pede a senha no login
+                    const displayUrl = draft.linkBindLan
+                      ? `${scheme}://${lanHost ?? 'localhost'}:${port}`
+                      : localOrigin;
+                    const token = draft.linkToken.trim();
+                    // mesma regra do motor: sem senha válida de 4-6 dígitos o Link não sobe
+                    const passwordOk = /^\d{4,6}$/.test(token);
+                    const on = draft.linkEnabled && passwordOk;
+                    return (
+                      <div className={[
+                        'mb-2 mt-1 flex w-full items-center justify-between gap-3 rounded-lg border px-3 py-2 transition-colors',
+                        on
+                          ? 'border-accent/25 bg-accent/10'
+                          : 'border-line/50 bg-[var(--bg-raised)]/20',
+                      ].join(' ')}>
+                        <div className="min-w-0 flex items-center gap-2">
+                          <span className={['inline-block h-1.5 w-1.5 shrink-0 rounded-full', on ? 'bg-accent' : 'bg-[var(--text-faint)]/40'].join(' ')} />
+                          <div className="min-w-0">
+                            <div className={['truncate font-mono text-[11px]', on ? 'text-accent-ink' : 'text-[var(--text-muted)]'].join(' ')} title={displayUrl}>
+                              {displayUrl}
+                            </div>
+                            {linkStatus?.error && on && (
+                              <div className="mt-0.5 truncate text-[10.5px] text-coral" title={linkStatus.error}>
+                                {linkStatus.error}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            className="btn-ghost text-[11px]"
+                            onClick={() => void engineApi.openExternalUrl(displayUrl)}
+                            disabled={!on}
+                            data-tip={t.linkOpen}
+                          >
+                            {t.linkOpen}
+                          </button>
+                          <button
+                            className="btn-ghost text-[11px]"
+                            onClick={() => void navigator.clipboard?.writeText(displayUrl)}
+                            disabled={!on}
+                            data-tip={t.copyLinkUrl}
+                          >
+                            {t.copyLinkUrl}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  <Row label={t.linkPort} hint={t.linkPortHint}>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      pattern="[0-9]*"
+                      className="input h-8 w-24 text-right text-[12px] tabular-nums"
+                      value={String(draft.linkPort ?? '')}
+                      onChange={(e) => {
+                        const digits = e.target.value.replace(/[^0-9]/g, '').slice(0, 5);
+                        set('linkPort', digits === '' ? 0 : Number(digits));
+                      }}
+                      onBlur={() => {
+                        const n = Math.floor(Number(draft.linkPort) || 0);
+                        set('linkPort', Math.max(1024, Math.min(65535, n || 8765)));
+                      }}
+                    />
+                  </Row>
+                  <Row label={t.linkBindLan} hint={t.linkBindLanHint}>
+                    <Toggle checked={draft.linkBindLan} onChange={(v) => set('linkBindLan', v)} />
+                  </Row>
+                  <Row label={t.linkHttps} hint={t.linkHttpsHint}>
+                    <Toggle checked={draft.linkHttps} onChange={(v) => set('linkHttps', v)} />
+                  </Row>
+                  <Row label={t.linkPassword} hint={t.linkPasswordHint}>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
+                        maxLength={6}
+                        className="input h-8 w-24 text-right text-[12px] tabular-nums"
+                        value={draft.linkToken}
+                        onChange={(e) => set('linkToken', e.target.value.replace(/[^0-9]/g, '').slice(0, 6))}
+                        placeholder={t.linkPasswordPlaceholder}
+                        spellCheck={false}
+                        autoComplete="off"
+                      />
+                    </div>
                   </Row>
                 </Group>
               )}
@@ -536,7 +709,11 @@ export function SettingsModal() {
                 {t.saveLater}
               </button>
             )}
-            <button className="btn-primary" onClick={() => void save(restartNeeded)} disabled={saving}>
+            <button
+              className={hasChanges ? 'btn-primary' : 'btn-ghost border border-line/60 opacity-70'}
+              onClick={() => void save(restartNeeded)}
+              disabled={saving || !hasChanges}
+            >
               {saving && <Loader2 size={13} className="animate-spin" />}
               {restartNeeded ? t.saveAndRestart : t.saveChanges}
             </button>

@@ -517,20 +517,33 @@ impl Api {
     }
 }
 
-/// Mapa de peças já reduzido para a UI: `pieces` peças por coluna, quantas
-/// delas temos e quantos peers conectados anunciaram cada coluna (média por peça).
+/// Mapa de peças reduzido para as barras do painel de detalhes. Cada coluna
+/// cobre um trecho contíguo do torrent (uma "faixa"):
+///
+/// - `pieces`: peças no trecho;
+/// - `have`: quantas dessas peças já temos;
+/// - `sources`: peças do trecho que **algum** peer conectado anunciou;
+/// - `common`: dentre as que temos, as que outros peers também têm (as demais
+///   são raras: existe pouca ou nenhuma outra fonte para repor se o disco falhar);
+/// - `downloaded_bucket`: quanto do trecho já baixamos, em quintos de uma peça
+///   (0..=pieces), para a barra mostrar também as peças em andamento;
+/// - `piece_bytes`: bytes que cada peça do trecho ocupa (a última pode ser menor).
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PieceMapView {
     pub total_pieces: u32,
     pub pieces: Vec<u32>,
     pub have: Vec<u32>,
-    pub availability: Vec<f32>,
+    pub sources: Vec<u32>,
+    pub common: Vec<u32>,
+    pub downloaded_bucket: Vec<u32>,
+    pub piece_bytes: Vec<u64>,
 }
 
 impl Session {
-    /// Peças do torrent + disponibilidade entre os peers conectados, agregadas
-    /// em no máximo `buckets` colunas. Somente leitura.
+    /// Peças do torrent + o que os peers conectados têm, agregado em no máximo
+    /// `buckets` faixas contíguas. Somente leitura: os bitfields dos peers não
+    /// são alterados; a contagem por peça é feita num vetor local temporário.
     pub fn api_piece_map(
         &self,
         idx: TorrentIdOrHash,
@@ -539,51 +552,96 @@ impl Session {
         let mgr = self
             .get(idx)
             .context("torrent não encontrado para o mapa de peças")?;
-        let (have_bf, total) = mgr
+        let (have_bf, piece_bytes, piece_partial, total) = mgr
             .with_chunk_tracker(|chunks| {
                 let bf = BF::from_bitslice(chunks.get_have_pieces().as_slice());
-                (bf, chunks.get_lengths().total_pieces() as usize)
+                let partial = chunks.partial_piece_bytes();
+                let lengths = chunks.get_lengths();
+                let bytes = (0..lengths.total_pieces())
+                    .map(|index| {
+                        lengths
+                            .validate_piece_index(index)
+                            .map(|piece| lengths.piece_length(piece) as u64)
+                            .unwrap_or_default()
+                    })
+                    .collect::<Vec<u64>>();
+                (bf, bytes, partial, lengths.total_pieces() as usize)
             })
             .with_status_error(
                 StatusCode::PRECONDITION_FAILED,
                 crate::Error::TorrentIsNotLive,
             )?;
 
+        // Quantos peers conectados anunciaram cada peça (0 = ninguém tem).
+        let mut ranks = vec![0u8; total];
+        mgr.live()
+            .map(|live| live.peer_piece_ranks(&mut ranks));
+
         let cols = buckets.max(1).min(total.max(1));
         let mut pieces = Vec::with_capacity(cols);
         let mut have = Vec::with_capacity(cols);
+        let mut sources = Vec::with_capacity(cols);
+        let mut common = Vec::with_capacity(cols);
+        let mut downloaded_bucket = Vec::with_capacity(cols);
+        let mut col_piece_bytes = Vec::with_capacity(cols);
         for col in 0..cols {
             let start = col * total / cols;
-            let end = ((col + 1) * total / cols).min(have_bf.len());
+            let end = (col + 1) * total / cols;
             pieces.push(end.saturating_sub(start) as u32);
-            have.push(if start < end {
-                have_bf[start..end].count_ones() as u32
-            } else {
-                0
-            });
-        }
 
-        let peer_counts = mgr
-            .live()
-            .map(|live| live.peer_piece_counts(cols, total))
-            .unwrap_or_else(|| vec![0; cols]);
-        let availability = peer_counts
-            .iter()
-            .zip(pieces.iter())
-            .map(|(sources, count)| {
-                if *count == 0 {
-                    0.0
+            let mut ready_pieces = 0u32;
+            let mut present = 0u32;
+            let mut shared = 0u32;
+            let mut downloaded_bytes = 0u64;
+            let mut bytes_in_col = 0u64;
+            for offset in start..end {
+                let size = piece_bytes.get(offset).copied().unwrap_or_default();
+                bytes_in_col += size;
+                let ready = offset < have_bf.len() && have_bf[offset];
+                if ready {
+                    ready_pieces += 1;
+                    downloaded_bytes += size;
                 } else {
-                    (*sources as f32 / *count as f32 * 10.0).round() / 10.0
+                    downloaded_bytes += piece_partial
+                        .get(offset)
+                        .copied()
+                        .unwrap_or_default()
+                        .min(size);
                 }
-            })
-            .collect();
+                let rank = ranks.get(offset).copied().unwrap_or_default();
+                if rank > 0 {
+                    present += 1;
+                    if ready && rank > 1 {
+                        shared += 1;
+                    }
+                }
+            }
+            have.push(ready_pieces);
+            sources.push(present);
+            common.push(shared);
+            // O tamanho de uma peça (a última pode ser menor) não muda a escala
+            // da faixa: usar o maior tamanho mantém todas as regiões comparáveis.
+            col_piece_bytes.push(
+                piece_bytes[start..end]
+                    .iter()
+                    .copied()
+                    .max()
+                    .unwrap_or_default(),
+            );
+            // quintos de peça: 5 = faixa inteira baixada, 0 = intocada
+            downloaded_bucket.push(
+                downloaded_bytes.saturating_mul(5).div_ceil(bytes_in_col.max(1)) as u32,
+            );
+        }
 
         Ok(PieceMapView {
             total_pieces: total as u32,
             pieces,
             have,
-            availability,
+            sources,
+            common,
+            downloaded_bucket,
+            piece_bytes: col_piece_bytes,
         })
     }
 }

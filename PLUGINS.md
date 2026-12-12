@@ -7,7 +7,7 @@ método exige uma permissão declarada no manifesto.
 
 ```
 plugins/
-└── relatorio/                 ← o id do plugin (mesmo do plugin.json)
+└── report/                    ← o id do plugin (mesmo do plugin.json)
     ├── plugin.json
     └── ui/
         ├── index.html         ← entrada (ou o caminho de `ui` no manifesto)
@@ -35,9 +35,9 @@ O botão **Abrir pasta** na página *Plugins* mostra a pasta em uso.
 
 ```json
 {
-  "id": "relatorio",
-  "name": "Relatório da biblioteca",
-  "version": "0.1.0",
+  "id": "report",
+  "name": "Library Report",
+  "version": "0.2.0",
   "description": "Resume a biblioteca em números.",
   "author": "SweetTorrent",
   "ui": "ui/index.html",
@@ -90,6 +90,8 @@ await sweet.torrents.remove('hash', false); // true = apagar arquivos
 await sweet.torrents.add('magnet:?xt=...');  // ou caminho de .torrent
 ```
 
+`sweet.app.info().version` é a versão do app (a mesma do `src-tauri/Cargo.toml`).
+
 Cada `Torrent` traz `infoHash`, `name`, `size`, `progress`, `status`
 (`downloading`/`seeding`/`paused`/`queued`/`checking`/`error`),
 `downloadRate`, `uploadRate`, `downloaded`, `uploaded`, `ratio`, `seeds`,
@@ -111,6 +113,30 @@ Todo texto do plugin — painel, rótulos de `menu.set`/`ui.set` — deve seguir
 `sweet.locale` (tabela de strings por idioma; o padrão completo está no README
 do repositório da loja). O app reenvia o idioma quando um plugin é ligado ou
 recarregado, então `sweet.locale` nunca fica para trás.
+
+### Tema
+
+```js
+sweet.theme;                                  // 'dark' | 'light' — tema da interface do app
+sweet.onTheme(function (theme) { render(); }); // dispara quando o usuário troca, sem recarregar
+```
+
+Além do valor em `sweet.theme`, o host escreve `data-theme="dark|light"` no
+`<html>` do documento do plugin **antes do primeiro frame** e mantém o atributo
+atualizado. Isso basta para um plugin se adaptar sem nenhuma linha de JS:
+
+```css
+:root { --painel: #12151b; --texto: #e7eaee; color-scheme: dark; }
+:root[data-theme='light'] { --painel: #ffffff; --texto: #16191f; color-scheme: light; }
+```
+
+O host também injeta um `<style id="__sweet-theme">` com as mesmas variáveis do
+app (`--panel`, `--panel-2`, `--text`, `--muted`, `--accent`, `--green`,
+`--red`, `--blue`, `--line`, `--well`, `--shadow`, `--radius`), já trocando com
+`data-theme`. Um plugin que só usa `var(--panel)`/`var(--text)` no `body` fica
+no tema certo de graça; quem define a própria paleta só precisa cobrir o seletor
+`[data-theme='light']` (ele tem precedência sobre `:root` simples). O atributo é
+gravado por script interno, então também não há flash do tema errado ao abrir.
 
 ### Armazenamento
 
@@ -145,20 +171,27 @@ chega em silêncio (bom para "copiar", "adicionar", etc.).
 ### Botões na interface do app
 
 `ui:contribute` deixa o plugin adicionar botões a *slots* fixos do app. O
-app decide onde e com que ícone — o plugin só escolhe um nome da lista — e
-clicar abre o painel do plugin (aqui, num popover que desliza do botão):
+app controla *onde* o botão aparece e como ele se comporta; o **ícone vem do
+próprio pacote do plugin** (o pacote fica autocontido). Clicar abre o painel
+do plugin (num popover que desliza do botão):
 
 ```js
 // slot 'list-toolbar': barra no topo da lista de torrents (canto direito)
 // slot 'search-toolbar': ao lado da busca global (topo da janela)
 sweet.ui.set([
-  { slot: 'list-toolbar', id: 'relatorio', icon: 'book', label: 'Relatório da biblioteca' },
-  { slot: 'search-toolbar', id: 'guard', icon: 'shield', label: 'IP Guardian', state: 'active' },
+  { slot: 'list-toolbar', id: 'report', icon: 'ui/icon.svg', label: 'Relatório da biblioteca' },
+  { slot: 'search-toolbar', id: 'guard', icon: 'ui/guardian.svg', label: 'IP Guardian', state: 'active' },
 ]);
 ```
 
 - `slot`: `list-toolbar` ou `search-toolbar`. Slots desconhecidos são ignorados.
-- `icon`: `book`, `chart`, `clock`, `globe`, `power`, `shield`, `sparkles`, `star`, `tag` (senão, um plug).
+- `icon` (recomendado): caminho de um asset de imagem **dentro do pacote do
+  plugin** (ex.: `'ui/icon.svg'`), resolvido pelo host com as mesmas regras
+  seguras do bundle (`safe_join`, sem sair da pasta). Formatos: `svg`, `png`,
+  `jpg`, `gif`, `webp`, `ico`. Prefira SVG monocromático (o app tinge o ícone
+  pela cor do botão). Se o asset for inválido/ausente, cai no ícone genérico.
+  Para compatibilidade, nomes legados embutidos no app ainda são aceitos:
+  `book`, `chart`, `clock`, `globe`, `power`, `shield`, `sparkles`, `star`, `tag`.
 - `state`: `''` (apagado), `'active'` (brilho azul), `'alert'` (âmbar) ou `'danger'` (vermelho vivo) — chame `ui.set`
   de novo para mudar; o app reflete na hora.
 - `text`: até 24 caracteres ao lado do ícone — o botão quadrado vira **retângulo**
@@ -266,8 +299,14 @@ Limitações conhecidas desta base:
 - o iframe fica montado com o painel fechado (mantém estado), mas o navegador
   pode estrangular `setInterval` de iframe escondido depois de alguns minutos.
 
-## Exemplo
+## Exemplos
 
-`plugins/relatorio/` é o plugin de exemplo: lê a biblioteca, mostra números
-reais, guarda o último destaque no storage e registra um item de menu de
-contexto. Use-o como molde.
+O repositório traz dois plugins prontos, para copiar como molde:
+
+| Pasta | O que faz | Permissões |
+| --- | --- | --- |
+| `plugins/report/` | lê a biblioteca, mostra números reais, guarda o último destaque no storage e registra um item de menu de contexto | `torrents:read`, `storage`, `notifications`, `ui:contribute` |
+| `plugins/ip-guardian/` | interface completa do IP Guardian: escudo na barra de busca, popover com adaptadores, modo e regras | `network:guard`, `torrents:read`, `storage`, `ui:contribute` |
+
+Comece pelo `report`: ele cobre a API de leitura, o storage, as contribuições de
+interface e o painel num só lugar.

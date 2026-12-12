@@ -100,7 +100,7 @@ export function SpeedGraphComponent({ torrent }: { torrent: Torrent }) {
     <div className="flex min-h-0 flex-1 flex-col rounded-card border border-line/70 bg-panel/35 p-4">
       <div className="mb-4 flex items-center justify-between gap-4">
         <div>
-          <h3 className="text-[13px] font-medium text-[#e5e9ee]">{t.speedOverTime}</h3>
+          <h3 className="text-[13px] font-medium text-fg-bright">{t.speedOverTime}</h3>
           <p className="mt-0.5 text-[11px] text-[var(--text-faint)]">
             {active ? t.peak(formatSpeed(peak)) : t.noTransferLastSeconds}
           </p>
@@ -108,11 +108,11 @@ export function SpeedGraphComponent({ torrent }: { torrent: Torrent }) {
         <div className="flex items-center gap-4 text-[11px]">
           <span className="inline-flex items-center gap-1.5 text-[var(--text-muted)]">
             <span className="h-2 w-2 rounded-full bg-accent" /> {t.downloadLegend}
-            <span className="font-medium tabular-nums text-[#eceff3]">{formatSpeed(torrent.downloadRate)}</span>
+            <span className="font-medium tabular-nums text-fg-bright">{formatSpeed(torrent.downloadRate)}</span>
           </span>
           <span className="inline-flex items-center gap-1.5 text-[var(--text-muted)]">
             <span className="h-2 w-2 rounded-full bg-green" /> {t.uploadLegend}
-            <span className="font-medium tabular-nums text-[#eceff3]">{formatSpeed(torrent.uploadRate)}</span>
+            <span className="font-medium tabular-nums text-fg-bright">{formatSpeed(torrent.uploadRate)}</span>
           </span>
         </div>
       </div>
@@ -137,9 +137,9 @@ export function SpeedGraphComponent({ torrent }: { torrent: Torrent }) {
 
           {[0.25, 0.5, 0.75].map((p) => {
             const y = PAD + (1 - p) * (HEIGHT - PAD * 2);
-            return <line key={p} x1={0} y1={y} x2={WIDTH} y2={y} stroke="rgba(255,255,255,0.04)" />;
+            return <line key={p} x1={0} y1={y} x2={WIDTH} y2={y} stroke="var(--grid-line)" />;
           })}
-          <line x1={0} y1={baseline} x2={WIDTH} y2={baseline} stroke="rgba(255,255,255,0.06)" />
+          <line x1={0} y1={baseline} x2={WIDTH} y2={baseline} stroke="var(--grid-line-strong)" />
 
           {downPts.length > 1 && <path d={areaPath(downPts, baseline)} fill="url(#downFill)" />}
           {upPts.length > 1 && <path d={areaPath(upPts, baseline)} fill="url(#upFill)" />}
@@ -156,7 +156,7 @@ export function SpeedGraphComponent({ torrent }: { torrent: Torrent }) {
               y1={PAD}
               x2={downPts[hover.i]?.x ?? hover.x}
               y2={baseline}
-              stroke="rgba(255,255,255,0.12)"
+              stroke="var(--grid-line-strong)"
               strokeDasharray="3 3"
               vectorEffect="non-scaling-stroke"
             />
@@ -173,13 +173,13 @@ export function SpeedGraphComponent({ torrent }: { torrent: Torrent }) {
 
         {hover && hp && (
           <>
-            <div className="pointer-events-none absolute top-0 bottom-0 w-px bg-white/10" style={{ left: hover.x }} />
+            <div className="pointer-events-none absolute top-0 bottom-0 w-px bg-hi/10" style={{ left: hover.x }} />
             <div
-              className="pointer-events-none absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-accent bg-[#151922]"
+              className="pointer-events-none absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-accent bg-panel-2"
               style={{ left: hover.x, top: hover.yDown }}
             />
             <div
-              className="pointer-events-none absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-green bg-[#151922]"
+              className="pointer-events-none absolute h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-green bg-panel-2"
               style={{ left: hover.x, top: hover.yUp }}
             />
             <div
@@ -189,12 +189,12 @@ export function SpeedGraphComponent({ torrent }: { torrent: Torrent }) {
               <div className="flex items-center gap-1.5 tabular-nums">
                 <ArrowDown size={11} className="text-accent" />
                 <span className="text-[var(--text-muted)]">{t.downloadLegend}</span>
-                <span className="font-medium text-[#eceff3]">{formatSpeed(hp.down)}</span>
+                <span className="font-medium text-fg-bright">{formatSpeed(hp.down)}</span>
               </div>
               <div className="mt-0.5 flex items-center gap-1.5 tabular-nums">
                 <ArrowUp size={11} className="text-green" />
                 <span className="text-[var(--text-muted)]">{t.uploadLegend}</span>
-                <span className="font-medium text-[#eceff3]">{formatSpeed(hp.up)}</span>
+                <span className="font-medium text-fg-bright">{formatSpeed(hp.up)}</span>
               </div>
             </div>
           </>

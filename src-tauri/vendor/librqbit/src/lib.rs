@@ -44,13 +44,13 @@ mod stat_gen;
 pub mod api;
 mod api_error;
 mod bitv;
-mod bitv_factory;
+pub mod bitv_factory;
 mod chunk_tracker;
 mod create_torrent_file;
 mod dht_utils;
 mod error;
 pub mod file_info;
-mod file_ops;
+pub mod file_ops;
 #[cfg(feature = "http-api")]
 pub mod http_api;
 #[cfg(feature = "http-api-client")]
@@ -63,7 +63,7 @@ mod listen;
 mod merge_streams;
 mod peer_connection;
 mod peer_info_reader;
-mod piece_tracker;
+pub mod piece_tracker;
 mod read_buf;
 mod session;
 mod session_persistence;
@@ -75,7 +75,7 @@ mod stream_connect;
 mod torrent_state;
 #[cfg(feature = "tracing-subscriber-utils")]
 pub mod tracing_subscriber_config_utils;
-mod type_aliases;
+pub mod type_aliases;
 #[cfg(all(feature = "http-api", feature = "upnp-serve-adapter"))]
 pub mod upnp_server_adapter;
 mod vectored_traits;
@@ -108,8 +108,24 @@ pub use librqbit_core::magnet::*;
 pub use librqbit_core::peer_id::*;
 pub use librqbit_core::torrent_metainfo::*;
 
-#[cfg(test)]
-mod tests;
+#[cfg(any(test, feature = "internal-test-api"))]
+pub mod test_api {
+    //! O crate não é publicado nem tem binário próprio: os testes internos
+    //! (`cargo test` dentro de `src-tauri`, sem `--lib`) precisam chegar aos
+    //! módulos privados para exercitar regras que não têm API pública.
+    //!
+    //! A feature existe porque o `cfg(test)` do crate dependente não é ligado
+    //! quando ele é usado como biblioteca (fora do próprio `cargo test` dele,
+    //! que no Windows não compila por causa de dependências de dev).
+    pub use crate::bitv::BitV;
+    pub use crate::bitv_factory;
+    pub use ::peer_binary_protocol::Piece;
+    pub use crate::chunk_tracker::ChunkTracker;
+    pub use crate::file_info;
+    pub use crate::file_ops;
+    pub use crate::piece_tracker;
+    pub use crate::type_aliases;
+}
 
 /// The cargo version of librqbit.
 pub const fn version() -> &'static str {

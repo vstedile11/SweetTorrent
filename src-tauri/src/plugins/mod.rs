@@ -22,6 +22,7 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
 use crate::commands::{emit_snapshot, AppState};
+use crate::locale::tr;
 
 const LOG_LIMIT: usize = 400;
 const STORAGE_VALUE_LIMIT: usize = 256 * 1024;
@@ -304,10 +305,10 @@ impl Plugins {
         {
             let installed = self.installed.read().unwrap();
             let Some(slot) = installed.get(id) else {
-                return Err(format!("plugin \"{id}\" não encontrado"));
+                return Err(trf!("plugin \"{id}\" was not found", "plugin \"{id}\" não encontrado"));
             };
             if enabled && slot.error.is_some() {
-                return Err(format!("plugin \"{id}\" está inválido e não pode ser ligado"));
+                return Err(trf!("plugin \"{id}\" is invalid and cannot be turned on", "plugin \"{id}\" está inválido e não pode ser ligado"));
             }
         }
         {
@@ -328,16 +329,16 @@ impl Plugins {
         let dir = {
             let installed = self.installed.read().unwrap();
             let Some(slot) = installed.get(id) else {
-                return Err(format!("plugin \"{id}\" não está instalado"));
+                return Err(trf!("plugin \"{id}\" is not installed", "plugin \"{id}\" não está instalado"));
             };
             slot.dir.clone()
         };
         // trava de segurança: só apaga pasta que está dentro da raiz de plugins
         if !dir.starts_with(&self.root) || dir == self.root {
-            return Err("a pasta do plugin não fica na pasta de plugins".to_string());
+            return Err(tr("the plugin folder is not inside the plugins folder", "a pasta do plugin não fica na pasta de plugins").to_string());
         }
         std::fs::remove_dir_all(&dir)
-            .map_err(|err| format!("não consegui apagar a pasta do plugin: {err}"))?;
+            .map_err(|err| trf!("could not delete the plugin folder: {err}", "não consegui apagar a pasta do plugin: {err}"))?;
 
         self.enabled.write().unwrap().remove(id);
         self.write_state();
@@ -385,19 +386,19 @@ impl Plugins {
 
     fn require(&self, id: &str, permission: Option<Permission>) -> Result<Installed, String> {
         if !self.is_enabled(id) {
-            return Err(format!("plugin \"{id}\" está desligado"));
+            return Err(trf!("plugin \"{id}\" is turned off", "plugin \"{id}\" está desligado"));
         }
         let installed = self.installed.read().unwrap();
         let slot = installed
             .get(id)
-            .ok_or_else(|| format!("plugin \"{id}\" não encontrado"))?;
+            .ok_or_else(|| trf!("plugin \"{id}\" was not found", "plugin \"{id}\" não encontrado"))?;
         if let Some(err) = &slot.error {
-            return Err(format!("plugin \"{id}\" inválido: {err}"));
+            return Err(trf!("plugin \"{id}\" is invalid: {err}", "plugin \"{id}\" inválido: {err}"));
         }
         if let Some(required) = permission {
             if !slot.permissions.contains(&required) {
-                return Err(format!(
-                    "o plugin \"{id}\" não declarou a permissão \"{}\" no plugin.json",
+                return Err(trf!(
+                    "plugin \"{id}\" did not declare permission \"{}\" in plugin.json", "o plugin \"{id}\" não declarou a permissão \"{}\" no plugin.json",
                     required.as_str()
                 ));
             }
@@ -438,9 +439,25 @@ impl Plugins {
         let manifest = slot.manifest.clone().ok_or("manifesto ausente")?;
         let entry = safe_join(&slot.dir, &manifest.ui)?;
         let html = std::fs::read_to_string(&entry)
-            .map_err(|err| format!("não consegui ler {}: {err}", entry.display()))?;
+            .map_err(|err| trf!("could not read {}: {err}", "não consegui ler {}: {err}", entry.display()))?;
         let base = entry.parent().unwrap_or(&slot.dir).to_path_buf();
         Ok(inline_assets(&html, &base))
+    }
+
+    /// Resolve um ícone declarado pelo plugin para um data URI seguro.
+    /// O caminho é relativo à pasta do plugin (ex.: "ui/icon.svg") e passa pelas
+    /// mesmas travas de `safe_join`/`image_data_uri` usadas no bundle do painel.
+    /// Isso permite que o pacote do plugin seja autocontido (sem depender de
+    /// ícones embutidos no app).
+    pub fn resolve_icon(&self, id: &str, icon: &str) -> Result<String, String> {
+        let slot = self.require(id, None)?;
+        image_data_uri(&slot.dir, icon).ok_or_else(|| {
+            tr(
+                "icon not found in the plugin package (use a relative path such as \"ui/icon.svg\")",
+                "ícone não encontrado no pacote do plugin (use um caminho relativo como \"ui/icon.svg\")",
+            )
+            .to_string()
+        })
     }
 
     fn storage_path(&self, id: &str) -> PathBuf {
@@ -500,7 +517,7 @@ impl Plugins {
                         }
                         Ok(value)
                     }
-                    None => Err(format!("torrent {hash} não está na lista")),
+                    None => Err(trf!("torrent {hash} is not in the list", "torrent {hash} não está na lista")),
                 }
             }
             "torrents.pause" | "torrents.resume" => {
@@ -510,7 +527,7 @@ impl Plugins {
                 let engine = state
                     .engine()
                     .await
-                    .ok_or_else(|| "o motor ainda não está pronto".to_string())?;
+                    .ok_or_else(|| tr("the engine is not ready yet", "o motor ainda não está pronto").to_string())?;
                 let result = if method == "torrents.pause" {
                     engine.pause(&hash).await
                 } else {
@@ -531,7 +548,7 @@ impl Plugins {
                 let engine = state
                     .engine()
                     .await
-                    .ok_or_else(|| "o motor ainda não está pronto".to_string())?;
+                    .ok_or_else(|| tr("the engine is not ready yet", "o motor ainda não está pronto").to_string())?;
                 engine
                     .remove(&hash, delete_files)
                     .await
@@ -546,7 +563,7 @@ impl Plugins {
                 let engine = state
                     .engine()
                     .await
-                    .ok_or_else(|| "o motor ainda não está pronto".to_string())?;
+                    .ok_or_else(|| tr("the engine is not ready yet", "o motor ainda não está pronto").to_string())?;
                 let lower = source.to_ascii_lowercase();
                 let view = if lower.starts_with("magnet:") {
                     engine.add_magnet(&source).await
@@ -568,14 +585,18 @@ impl Plugins {
                 let value = args.get("value").cloned().unwrap_or(Value::Null);
                 let encoded = serde_json::to_string(&value).unwrap_or_default();
                 if encoded.len() > STORAGE_VALUE_LIMIT {
-                    return Err("valor grande demais para o armazenamento do plugin".to_string());
+                    return Err(tr(
+                        "value is too large for plugin storage",
+                        "valor grande demais para o armazenamento do plugin",
+                    )
+                    .to_string());
                 }
                 let mut map = self.storage_read(id);
                 map.insert(key, value);
                 let path = self.storage_path(id);
                 let _ = std::fs::create_dir_all(&self.data_dir);
                 std::fs::write(&path, serde_json::to_vec_pretty(&map).unwrap_or_default())
-                    .map_err(|err| format!("não consegui salvar os dados do plugin: {err}"))?;
+                    .map_err(|err| trf!("could not save the plugin data: {err}", "não consegui salvar os dados do plugin: {err}"))?;
                 Ok(Value::Null)
             }
             "storage.delete" => {
@@ -621,7 +642,7 @@ impl Plugins {
                 let incoming: crate::guardian::GuardianConfig = serde_json::from_value(
                     args.get("config").cloned().unwrap_or(Value::Null),
                 )
-                .map_err(|err| format!("configuração inválida: {err}"))?;
+                .map_err(|err| trf!("invalid configuration: {err}", "configuração inválida: {err}"))?;
                 let previous = crate::guardian::config();
                 let next = crate::guardian::set_from_plugin(id, incoming);
                 // Só vale reiniciar o motor quando o bind realmente muda: trocar
@@ -633,7 +654,7 @@ impl Plugins {
                 }
                 serde_json::to_value(next).map_err(|err| format!("{err}"))
             }
-            other => Err(format!("método desconhecido: {other}")),
+            other => Err(trf!("unknown method: {other}", "método desconhecido: {other}")),
         }
     }
 }
@@ -646,12 +667,12 @@ fn arg_str(args: &Value, key: &str) -> Result<String, String> {
 }
 
 fn read_manifest(path: &Path) -> Result<(Manifest, BTreeSet<Permission>), String> {
-    let raw = std::fs::read_to_string(path).map_err(|err| format!("não consegui ler: {err}"))?;
+    let raw = std::fs::read_to_string(path).map_err(|err| trf!("could not read: {err}", "não consegui ler: {err}"))?;
     let manifest: Manifest =
-        serde_json::from_str(&raw).map_err(|err| format!("plugin.json inválido: {err}"))?;
+        serde_json::from_str(&raw).map_err(|err| trf!("plugin.json is invalid: {err}", "plugin.json inválido: {err}"))?;
     validate_id(&manifest.id)?;
     if manifest.name.trim().is_empty() {
-        return Err("o campo \"name\" não pode ficar vazio".to_string());
+        return Err(tr("the \"name\" field cannot be empty", "o campo \"name\" não pode ficar vazio").to_string());
     }
     let mut permissions = BTreeSet::new();
     for text in &manifest.permissions {
@@ -661,8 +682,8 @@ fn read_manifest(path: &Path) -> Result<(Manifest, BTreeSet<Permission>), String
             }
             None => {
                 let valid: Vec<&str> = Permission::ALL.iter().map(|p| p.as_str()).collect();
-                return Err(format!(
-                    "permissão desconhecida \"{text}\" (válidas: {})",
+                return Err(trf!(
+                    "unknown permission \"{text}\" (valid: {})", "permissão desconhecida \"{text}\" (válidas: {})",
                     valid.join(", ")
                 ));
             }
@@ -679,8 +700,8 @@ fn validate_id(id: &str) -> Result<(), String> {
         .chars()
         .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.'));
     if !valid {
-        return Err(format!(
-            "o \"id\" \"{id}\" só aceita minúsculas, números, ponto, hífen e sublinhado"
+        return Err(trf!(
+            "\"id\" \"{id}\" only accepts lowercase letters, numbers, dot, hyphen and underscore", "o \"id\" \"{id}\" só aceita minúsculas, números, ponto, hífen e sublinhado"
         ));
     }
     Ok(())
@@ -697,7 +718,10 @@ fn safe_join(base: &Path, relative: &str) -> Result<PathBuf, String> {
             .components()
             .any(|part| matches!(part, std::path::Component::ParentDir))
     {
-        return Err(format!("caminho fora da pasta do plugin: {relative}"));
+        return Err(trf!(
+            "path is outside the plugin folder: {relative}",
+            "caminho fora da pasta do plugin: {relative}",
+        ));
     }
     Ok(base.join(candidate))
 }
@@ -874,7 +898,7 @@ mod tests {
         )
         .unwrap();
         let err = read_manifest(&path).unwrap_err();
-        assert!(err.contains("permissão desconhecida"), "{err}");
+        assert!(err.contains(tr("unknown permission", "permissão desconhecida")), "{err}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

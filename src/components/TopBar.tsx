@@ -1,20 +1,15 @@
-import { useEffect, useRef, useState } from 'react';
-import { Search, Minus, Square, Copy, X, ArrowDown, ArrowUp, Globe, Plug, Power } from 'lucide-react';
-import { ShieldPulse } from './icons/ShieldPulse';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Search, Minus, Square, Copy, X, ArrowDown, ArrowUp, ChevronDown } from 'lucide-react';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { getVersion } from '@tauri-apps/api/app';
 import { useAppStore } from '../store/appStore';
-import { formatSpeed } from '../lib/format';
+import { formatSpeed, kbpsToMbps, mbpsToKbps } from '../lib/format';
 import type { PluginUiContribution } from '../lib/plugins';
 import type { AppUpdateInfo } from '../lib/engine';
+import type { Settings } from '../lib/types';
 import { useT } from '../i18n/useT';
-
-const SLOT_ICONS: Record<string, typeof Plug> = {
-  // 'shield' é o glifo do IP Guardian: escudo com pulso, não o com check
-  shield: ShieldPulse,
-  globe: Globe,
-  power: Power,
-};
+import { PluginIcon } from './PluginIcon';
 
 const isTauri = typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
@@ -275,6 +270,173 @@ function SpeedMatrix({ ratesRef }: { ratesRef: React.MutableRefObject<{ down: nu
   return <canvas ref={canvasRef} aria-hidden className="absolute inset-0 h-full w-full rounded-full" style={{ filter: 'blur(0.65px)' }} />;
 }
 
+/**
+ * Painel que desce da pílula de velocidade: os dois limites globais, aplicados
+ * direto no motor (sem passar pelas Configurações nem reiniciar). A interface
+ * mostra Mb/s; o motor guarda KB/s — `kbpsToMbps`/`mbpsToKbps` fazem a ponte.
+ * 0 deixa correr solto.
+ *
+ * As duas linhas dividem a mesma grade (`1fr 88px 30px`): assim as caixas e o
+ * "Mb/s" caem exatamente em cima um do outro, não importa o tamanho do rótulo.
+ *
+ * Vai para `document.body` de propósito: dentro do `<header>` (que tem `z-30`,
+ * logo vira camada composta) o `backdrop-filter` do painel amostra um backdrop
+ * vazio e o desfoque não aparece — nem antes, nem depois. Fora dali ele pega a
+ * página inteira.
+ */
+const PANEL_W = 268;
+
+function SpeedLimitsPanel({
+  open,
+  settings,
+  onApply,
+  anchorRef,
+  panelRef,
+}: {
+  open: boolean;
+  settings: Settings;
+  onApply: (downloadKbps: number, uploadKbps: number) => void;
+  anchorRef: React.RefObject<HTMLElement>;
+  panelRef: React.RefObject<HTMLDivElement>;
+}) {
+  const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
+
+  // o painel é fixo na viewport, então precisa seguir a pílula: mede ao abrir,
+  // no resize da janela e de meio em meio segundo (arrastar a janela não dispara
+  // nenhum evento na webview).
+  useLayoutEffect(() => {
+    if (!open) return;
+    const measure = () => {
+      const r = anchorRef.current?.getBoundingClientRect();
+      if (r) setPos({ x: r.x + r.width / 2, y: r.bottom });
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    const id = window.setInterval(measure, 500);
+    return () => {
+      window.removeEventListener('resize', measure);
+      window.clearInterval(id);
+    };
+  }, [open, anchorRef]);
+
+  const t = useT();
+  const [down, setDown] = useState(String(kbpsToMbps(settings.maxDownloadSpeed)));
+  const [up, setUp] = useState(String(kbpsToMbps(settings.maxUploadSpeed)));
+  const timer = useRef<number | undefined>(undefined);
+
+  // espelha o que o motor tem quando o painel abre e a cada eco do snapshot
+  useEffect(() => {
+    if (open) {
+      setDown(String(kbpsToMbps(settings.maxDownloadSpeed)));
+      setUp(String(kbpsToMbps(settings.maxUploadSpeed)));
+    }
+  }, [open, settings.maxDownloadSpeed, settings.maxUploadSpeed]);
+
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  const commit = (nextDown: string, nextUp: string) => {
+    const d = mbpsToKbps(Number(nextDown));
+    const u = mbpsToKbps(Number(nextUp));
+    if (d === settings.maxDownloadSpeed && u === settings.maxUploadSpeed) return;
+    onApply(d, u);
+  };
+
+  /** Digitar não grava a cada tecla: espera a pessoa parar. */
+  const schedule = (nextDown: string, nextUp: string) => {
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => commit(nextDown, nextUp), 500);
+  };
+
+  const onEnter = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key !== 'Enter') return;
+    window.clearTimeout(timer.current);
+    commit(down, up);
+    e.currentTarget.blur();
+  };
+
+  const label = 'flex items-center gap-1.5 text-[12px] text-fg-hi';
+  const box = 'input h-7 w-full text-right text-[11.5px] tabular-nums';
+  const unit = 'text-[10.5px] text-[var(--text-faint)]';
+
+  if (!pos) return null;
+
+  return createPortal(
+    <div
+      ref={panelRef}
+      style={{ width: PANEL_W, left: pos.x - PANEL_W / 2, top: pos.y + (open ? 0 : -6) }}
+      className={
+        // grade 0fr→1fr: a altura anima sem precisar medir o conteúdo.
+        // `visibility` entra na transição para o painel fechado sair do Tab.
+        // Entra pelo `top`, nunca por `transform`: transformar este elemento
+        // comporia a camada e mataria o backdrop-filter do cartão outra vez.
+        'fixed z-[60] pt-2 transition-[opacity,top,visibility] duration-[130ms] ease-out ' +
+        (open ? 'visible opacity-100' : 'invisible pointer-events-none opacity-0')
+      }
+      aria-hidden={!open}
+    >
+      <div
+        className="grid transition-[grid-template-rows] duration-[130ms] ease-out"
+        style={{ gridTemplateRows: open ? '1fr' : '0fr' }}
+      >
+        {/* O clip da animação é quem tem o raio e a sombra: se a sombra ficar no
+            cartão, o `overflow-hidden` corta-a num retângulo de canto quadrado. */}
+        <div className="overflow-hidden rounded-[20px] border border-hi/[0.12] shadow-modal">
+          {/* vidro: fundo próprio baixo e blur alto, para a página aparecer
+              borrada atrás do painel em vez de sumir sob ele */}
+          <div className="bg-panel/55 p-3 backdrop-blur-2xl backdrop-saturate-[1.7]">
+            <div className="mb-2.5 text-[10px] font-semibold uppercase tracking-[0.14em] text-[var(--text-faint)]">
+              {t.globalLimitsSection}
+            </div>
+
+            <div className="grid grid-cols-[1fr_88px_30px] items-center gap-x-2 gap-y-2">
+              <span className={label}>
+                <ArrowDown size={12} className="text-accent" />
+                {t.downloadLimit}
+              </span>
+              <input
+                type="number"
+                min={0}
+                step={0.5}
+                value={down}
+                onChange={(e) => {
+                  setDown(e.target.value);
+                  schedule(e.target.value, up);
+                }}
+                onBlur={() => commit(down, up)}
+                onKeyDown={onEnter}
+                className={box}
+                aria-label={t.downloadLimit}
+              />
+              <span className={unit}>Mb/s</span>
+
+              <span className={label}>
+                <ArrowUp size={12} className="text-green" />
+                {t.uploadLimit}
+              </span>
+              <input
+                type="number"
+                min={0}
+                step={0.5}
+                value={up}
+                onChange={(e) => {
+                  setUp(e.target.value);
+                  schedule(down, e.target.value);
+                }}
+                onBlur={() => commit(down, up)}
+                onKeyDown={onEnter}
+                className={box}
+                aria-label={t.uploadLimit}
+              />
+              <span className={unit}>Mb/s</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
 function SearchPillBar({
   uiActions = [],
   onUiAction,
@@ -286,14 +448,40 @@ function SearchPillBar({
   const setSearch = useAppStore((s) => s.setSearch);
   const stats = useAppStore((s) => s.stats);
   const ui = useAppStore((s) => s.ui);
+  const settings = useAppStore((s) => s.settings);
+  const setSpeedLimits = useAppStore((s) => s.setSpeedLimits);
   const t = useT();
+
+  // pílula = botão: abre o painel de limites logo abaixo dela
+  const [limitsOpen, setLimitsOpen] = useState(false);
+  const pillRef = useRef<HTMLDivElement>(null);
+  // o painel mora no body (portal), então entrar nele também conta como "dentro"
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!limitsOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (pillRef.current?.contains(target) || panelRef.current?.contains(target)) return;
+      setLimitsOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setLimitsOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [limitsOpen]);
 
   const ratesRef = useRef({ down: 0, up: 0, gain: 1 });
   ratesRef.current = { down: stats.downloadRate, up: stats.uploadRate, gain: ui.ledBrightness };
 
   return (
     <div className="flex items-center gap-1.5">
-    <div className="flex h-9 w-[520px] max-w-full items-center gap-2 whitespace-nowrap rounded-full border border-white/[0.07] bg-panel-2/90 pl-3 pr-1 shadow-lift backdrop-blur transition-colors focus-within:border-accent/45">
+    <div className="flex h-9 w-[520px] max-w-full items-center gap-2 whitespace-nowrap rounded-full border border-hi/[0.07] bg-panel-2/90 pl-3 pr-1 shadow-lift backdrop-blur transition-colors focus-within:border-accent/45">
       <Search size={14} className="shrink-0 text-[var(--text-faint)]" />
       <input
         value={search}
@@ -302,38 +490,61 @@ function SearchPillBar({
         className="no-focus-ring h-full min-w-0 flex-1 bg-transparent text-[13px] text-[var(--text)] outline-none placeholder:text-[var(--text-faint)]"
       />
 
-      {/* pílula de velocidades unida à direita da busca */}
-      <div
-        data-tip={t.globalSpeedsTip}
-        className="relative flex h-7 shrink-0 items-center gap-2 overflow-hidden whitespace-nowrap rounded-full bg-panel-3/90 px-2.5 text-[11px] tabular-nums ring-1 ring-white/[0.05]"
-      >
-        {ui.leds && <SpeedMatrix ratesRef={ratesRef} />}
-        {/* faixa suave que afunda atrás do texto e dissolve os LEDs ali em blur */}
-        {ui.leds && (
-          <div
-          className="pointer-events-none absolute inset-x-0 top-1/2 h-6 -translate-y-1/2 bg-gradient-to-b from-transparent via-panel-2/85 to-transparent"
-          style={{
-            backdropFilter: 'blur(5.6px)',
-            WebkitBackdropFilter: 'blur(5.6px)',
-            maskImage: 'linear-gradient(to bottom, transparent, black 30%, black 70%, transparent)',
-            WebkitMaskImage: 'linear-gradient(to bottom, transparent, black 30%, black 70%, transparent)',
-          }}
+      {/* pílula de velocidades unida à direita da busca; clique abre os limites */}
+      <div ref={pillRef} className="relative shrink-0">
+        <button
+          type="button"
+          data-tip={t.globalSpeedsTip}
+          aria-expanded={limitsOpen}
+          aria-label={t.globalLimitsSection}
+          onClick={() => setLimitsOpen((v) => !v)}
+          className={
+            'relative flex h-7 items-center gap-2 overflow-hidden whitespace-nowrap rounded-full bg-panel-3/90 px-2.5 text-[11px] tabular-nums ring-1 transition-shadow duration-150 ' +
+            (limitsOpen ? 'ring-accent/50 shadow-[0_0_0_3px_rgb(var(--accent-rgb)/0.12)]' : 'ring-hi/[0.05] hover:ring-hi/[0.12]')
+          }
+        >
+          {ui.leds && <SpeedMatrix ratesRef={ratesRef} />}
+          {/* faixa suave que afunda atrás do texto e dissolve os LEDs ali em blur */}
+          {ui.leds && (
+            <div
+              className="pointer-events-none absolute inset-x-0 top-1/2 h-6 -translate-y-1/2 bg-gradient-to-b from-transparent via-panel-2/85 to-transparent"
+              style={{
+                backdropFilter: 'blur(5.6px)',
+                WebkitBackdropFilter: 'blur(5.6px)',
+                maskImage: 'linear-gradient(to bottom, transparent, black 30%, black 70%, transparent)',
+                WebkitMaskImage: 'linear-gradient(to bottom, transparent, black 30%, black 70%, transparent)',
+              }}
+            />
+          )}
+          <span className="speed-reading relative z-10 flex items-center gap-0.5 text-fg-bright">
+            <ArrowDown size={11} className="text-accent" />
+            <span className="min-w-[52px] whitespace-nowrap text-right">{formatSpeed(stats.downloadRate)}</span>
+          </span>
+          <span className="relative z-10 h-3 w-px bg-hi/10" />
+          <span className="speed-reading relative z-10 flex items-center gap-0.5 text-fg-bright">
+            <ArrowUp size={11} className="text-green" />
+            <span className="min-w-[52px] whitespace-nowrap text-right">{formatSpeed(stats.uploadRate)}</span>
+          </span>
+          <ChevronDown
+            size={11}
+            className={
+              'relative z-10 shrink-0 text-[var(--text-faint)] transition-transform duration-200 ' +
+              (limitsOpen ? 'rotate-180 text-accent' : '')
+            }
           />
-        )}
-        <span className="speed-reading relative z-10 flex items-center gap-0.5 text-[#eef1f4]">
-          <ArrowDown size={11} className="text-accent" />
-          <span className="min-w-[52px] whitespace-nowrap text-right">{formatSpeed(stats.downloadRate)}</span>
-        </span>
-        <span className="relative z-10 h-3 w-px bg-white/10" />
-        <span className="speed-reading relative z-10 flex items-center gap-0.5 text-[#eef1f4]">
-          <ArrowUp size={11} className="text-green" />
-          <span className="min-w-[52px] whitespace-nowrap text-right">{formatSpeed(stats.uploadRate)}</span>
-        </span>
+        </button>
+
+        <SpeedLimitsPanel
+          open={limitsOpen}
+          settings={settings}
+          anchorRef={pillRef}
+          panelRef={panelRef}
+          onApply={(download, upload) => void setSpeedLimits(download, upload)}
+        />
       </div>
     </div>
       {/* botões que os plugins adicionam ao lado da busca (slot 'search-toolbar') */}
       {uiActions.map((contrib) => {
-        const Icon = SLOT_ICONS[contrib.icon] ?? Plug;
         const tone =
           contrib.state === 'active'
             ? ' ui-slot-on'
@@ -351,7 +562,7 @@ function SearchPillBar({
             aria-label={contrib.label}
             onClick={(event) => onUiAction?.(contrib, event.currentTarget.getBoundingClientRect())}
           >
-            <Icon size={15} />
+            <PluginIcon icon={contrib.icon} iconUrl={contrib.iconUrl} size={15} />
             {contrib.text ? <span className='text-[11px] font-semibold tabular-nums'>{contrib.text}</span> : null}
           </button>
         );
@@ -384,7 +595,7 @@ function WindowControls() {
   }, []);
 
   const btn =
-    'flex h-8 w-[46px] items-center justify-center rounded-lg text-[#98a1ac] transition-colors duration-100 hover:bg-panel-3 hover:text-white';
+    'flex h-8 w-[46px] items-center justify-center rounded-lg text-fg-muted transition-colors duration-100 hover:bg-panel-3 hover:text-paper';
 
   return (
     <div className="flex items-center gap-0.5">
@@ -405,7 +616,7 @@ function WindowControls() {
         {maximized ? <Copy size={12} /> : <Square size={12} />}
       </button>
       <button
-        className={`${btn} hover:bg-[#c42b1c] hover:text-white`}
+        className={`${btn} hover:bg-danger-fill hover:text-paper`}
         data-tip={t.close}
         aria-label={t.close}
         onClick={() => isTauri && getCurrentWindow().close()}
@@ -450,11 +661,11 @@ export function TopBar({
   return (
     <header
       data-tauri-drag-region
-      className="relative flex h-12 shrink-0 select-none items-center gap-4 pl-3 pr-1.5"
+      className="relative z-30 flex h-12 shrink-0 select-none items-center gap-4 pl-3 pr-1.5"
     >
       <div data-tauri-drag-region className="flex w-[224px] shrink-0 items-center gap-2.5 pl-1">
         <img src="/logo.png" alt="SweetTorrent" className="h-7 w-7 rounded-md" draggable={false} />
-        <span data-tauri-drag-region className="text-[14px] font-semibold tracking-tight text-white">
+        <span data-tauri-drag-region className="text-[14px] font-semibold tracking-tight text-paper">
           SweetTorrent
         </span>
         {/* badge de versão interativo: normal = pílula discreta com re-check;
@@ -477,8 +688,8 @@ export function TopBar({
             className={
               'h-[18px] shrink-0 rounded-full px-2 text-[9.5px] font-medium tabular-nums tracking-wide transition-all duration-150 focus:outline-none ' +
               (hasUpdate
-                ? 'bg-accent-strong text-white hover:brightness-110'
-                : 'bg-[#1F1F27] text-[#79839a] hover:bg-[#272730] hover:text-[var(--text-muted)]') +
+                ? 'bg-accent-strong text-paper hover:brightness-110'
+                : 'bg-panel-2 text-fg-muted hover:bg-panel-3 hover:text-[var(--text-muted)]') +
               (checking ? ' opacity-60' : '')
             }
           >

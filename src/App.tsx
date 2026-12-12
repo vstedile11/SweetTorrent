@@ -7,6 +7,7 @@ import { DetailsPanel } from './components/DetailsPanel';
 import { AddTorrentModal } from './components/AddTorrentModal';
 import { RemoveTorrentModal } from './components/RemoveTorrentModal';
 import { SettingsModal } from './components/SettingsModal';
+import { DropOverlay } from './components/DropOverlay';
 import { PluginsPage } from './components/PluginsPage';
 import { PluginHost, type PluginAction, type PluginPanel } from './components/PluginHost';
 import type { PluginUiContribution } from './lib/plugins';
@@ -14,6 +15,7 @@ import { GlobalTooltip } from './components/GlobalTooltip';
 import { useAppStore, type ViewId } from './store/appStore';
 import { engineApi, isDesktop, type AppUpdateInfo } from './lib/engine';
 import { useT } from './i18n/useT';
+import { applyTheme, watchSystemTheme } from './lib/theme';
 
 const SIDEBAR_KEY = 'st.sidebarWidth';
 const DETAILS_KEY = 'st.detailsHeight';
@@ -165,7 +167,7 @@ function Splitter({
     >
       <span
         className={
-          'rounded-full bg-white/[0.08] transition-colors duration-150 group-hover:bg-accent/60 ' +
+          'rounded-full bg-hi/[0.08] transition-colors duration-150 group-hover:bg-accent/60 ' +
           (vertical ? 'h-10 w-[2.5px]' : 'h-[2.5px] w-10')
         }
       />
@@ -267,6 +269,19 @@ export default function App() {
   useEffect(() => {
     if (isDesktop()) void engineApi.setLanguage(language);
   }, [language]);
+
+  // O tema também tem vida fora do React: a cor de fundo da janela (o WebView2
+  // pinta antes do primeiro frame) e o preferes-color-scheme dos plugins
+  // seguem o tema resolvido — nunca a preferência 'system'.
+  const theme = useAppStore((state) => state.ui.theme);
+  useEffect(() => {
+    const paint = () => {
+      const resolved = applyTheme(theme);
+      if (isDesktop()) void engineApi.setTheme(resolved);
+    };
+    paint();
+    return theme === 'system' ? watchSystemTheme(paint) : undefined;
+  }, [theme]);
 
   const [sidebarW, setSidebarW] = useState(() => stored(SIDEBAR_KEY, SIDEBAR_DEFAULT));
   const [detailsH, setDetailsH] = useState(() => stored(DETAILS_KEY, DETAILS_DEFAULT));
@@ -451,7 +466,7 @@ export default function App() {
 
   return (
     <div
-      className="flex h-full flex-col bg-[#0b0d11] text-[#e7eaee]"
+      className="flex h-full flex-col bg-shell text-fg"
       onContextMenu={(e) => e.preventDefault()}
     >
       <TopBar
@@ -501,12 +516,13 @@ export default function App() {
       <AddTorrentModal />
       <RemoveTorrentModal />
       <SettingsModal />
+      <DropOverlay />
       <GlobalTooltip />
 
       {error && (
-        <div className="fixed bottom-4 right-4 z-[60] flex max-w-md items-start gap-2.5 rounded-field border border-coral/30 bg-[#241417] px-3.5 py-3 shadow-modal">
+        <div className="fixed bottom-4 right-4 z-[60] flex max-w-md items-start gap-2.5 rounded-field border border-coral/30 bg-danger-wash px-3.5 py-3 shadow-modal">
           <AlertTriangle size={15} className="mt-0.5 shrink-0 text-coral" />
-          <p className="flex-1 text-[12px] leading-relaxed text-[#f0c9c9]">{error}</p>
+          <p className="flex-1 text-[12px] leading-relaxed text-red-ink">{error}</p>
           <button className="btn-icon !h-6 !w-6 shrink-0" onClick={dismissError} aria-label={t.closeNotice}>
             <X size={13} />
           </button>

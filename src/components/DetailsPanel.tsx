@@ -12,7 +12,15 @@ import { clampRatio } from './SettingsModal';
 
 type Tab = 'overview' | 'files' | 'peers' | 'trackers' | 'speed';
 
-const EMPTY_PIECE_MAP: PieceMap = { totalPieces: 0, pieces: [], have: [], availability: [] };
+const EMPTY_PIECE_MAP: PieceMap = {
+  totalPieces: 0,
+  pieces: [],
+  have: [],
+  sources: [],
+  common: [],
+  downloadedBucket: [],
+  pieceBytes: [],
+};
 
 /**
  * Arquivos, trackers e mapa de peças saem do snapshot de 1 s (carregar isso
@@ -63,7 +71,7 @@ function Stat({ label, value, tone = 'text' }: { label: string; value: string; t
         ? 'text-green'
         : tone === 'muted'
           ? 'text-[var(--text-faint)]'
-          : 'text-[#dfe4ea]';
+          : 'text-fg-hi';
   return (
     <div className="flex items-baseline justify-between gap-4 py-[5px]">
       <span className="shrink-0 text-[11px] text-[var(--text-faint)]">{label}</span>
@@ -82,63 +90,124 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
   );
 }
 
-const PURPLE_FILL = 'linear-gradient(90deg, #7c3aed 0%, #a78bfa 55%, #c4b5fd 100%)';
-
-/* fundo da barra de disponibilidade quando não há dados: mesma família escura */
-const AVAIL_FILL = 'linear-gradient(90deg, #171f45 0%, #2f2a63 60%, #5e35b1 100%)';
+const PURPLE_FILL =
+  'linear-gradient(90deg, rgb(var(--accent-strong-rgb)) 0%, rgb(var(--accent-rgb)) 55%, rgb(var(--accent-ink-rgb)) 100%)';
 
 /**
- * Barra cheia do jeito antigo, com marcas finas por cima onde há peça baixada
- * fora da parte contínua (o download não vem sempre em ordem).
- * `pieces` é a fração pronta de cada trecho do torrent (0..1).
+ * Cores das faixas segmentadas. Cada faixa do mapa cobre um trecho contíguo
+ * do torrent e recebe uma cor conforme o que o motor contou ali.
+ * `top`/`flat` formam um brilho bem suave (claro em cima, cor base embaixo —
+ * sem escurecer a base, que era o ar de app antigo); `soft` é o fantasma da
+ * célula enquanto ela ainda não encheu; `flat` é a cor chapa da legenda.
  */
-function ProgressBar({
-  value,
-  fill,
-  glow,
-  pieces,
-  shimmer,
-}: {
-  value: number;
-  fill: string;
-  glow: string;
-  pieces?: number[];
-  shimmer?: boolean;
-}) {
+const SEGMENT = {
+  downloaded: { top: 'var(--seg-down-top)', flat: 'var(--seg-down)', soft: 'var(--seg-down-soft)' },
+  common: { top: 'var(--seg-common-top)', flat: 'var(--seg-common)', soft: 'var(--seg-common-soft)' },
+  rare: { top: 'var(--seg-rare-top)', flat: 'var(--seg-rare)', soft: 'var(--seg-rare-soft)' },
+  missing: { top: 'var(--seg-missing-top)', flat: 'var(--seg-missing)', soft: 'var(--seg-missing-soft)' },
+  idle: { top: 'var(--seg-idle-top)', flat: 'var(--seg-idle)', soft: 'transparent' },
+} as const;
+
+type SegmentTone = keyof typeof SEGMENT;
+
+/** trilho das três barras: um chão macio, sem bisel nem verniz */
+const BAR_TRACK =
+  'relative h-[9px] overflow-hidden rounded-full bg-hi/[0.05] ring-1 ring-inset ring-hi/[0.045] ' +
+  'transition-[filter] duration-150 hover:brightness-[1.08]';
+/** rótulo | barra | valor — as três linhas e a legenda compartilham a grade */
+const BAR_GRID = 'grid grid-cols-[112px_minmax(0,1fr)_92px] items-center gap-x-3';
+/** fronteira do que já está no disco: fio que nasce e morre em transparência */
+const EDGE_FADE =
+  'linear-gradient(180deg, transparent 0%, var(--edge-line) 38%, var(--edge-line) 62%, transparent 100%)';
+
+/** Barra linear tradicional: a porcentagem geral do download. */
+function ProgressBar({ value, shimmer }: { value: number; shimmer?: boolean }) {
   const pct = Math.max(0, Math.min(1, value)) * 100;
-  const total = pieces?.length ?? 0;
   return (
-    <div className="relative h-[10px] overflow-hidden rounded-full bg-[#0b0d12] ring-1 ring-inset ring-white/[0.04]">
+    <div className={BAR_TRACK}>
       {pct > 0 && (
         <div
-          className={'h-full rounded-full transition-[width] duration-500 ease-out' + (shimmer ? ' bar-shimmer' : '')}
+          className={'h-full transition-[width] duration-500 ease-out' + (shimmer ? ' bar-shimmer' : '')}
           style={{
             width: pct + '%',
-            background: fill,
-            boxShadow: `inset 0 1px 0 rgba(255,255,255,0.18), 0 0 10px ${glow}`,
+            background: PURPLE_FILL,
+            boxShadow: '0 0 10px var(--accent-glow)',
           }}
         />
       )}
-      {total > 0 && (
-        <div className="pointer-events-none absolute inset-0">
-          {pieces!.map((fraction, index) => {
-            if (fraction <= 0) return null;
-            // marca só o que já temos adiante da parte contínua da barra
-            const center = (index + 0.5) / total;
-            if (center <= value + 0.004) return null;
-            return (
-              <span
-                key={index}
-                className="absolute top-1/2 h-[6px] w-px -translate-x-1/2 -translate-y-1/2 rounded-full"
-                style={{
-                  left: center * 100 + '%',
-                  background: 'rgba(216,196,255,0.85)',
-                  opacity: 0.28 + 0.5 * Math.min(1, fraction),
-                }}
-              />
-            );
-          })}
-        </div>
+    </div>
+  );
+}
+
+/**
+ * Barra segmentada: uma célula por faixa do mapa de peças, coladas umas nas
+ * outras, sem separador — faixas vizinhas do mesmo estado formam um bloco só,
+ * e a barra lê como banda contínua. Só a mudança de estado aparece como corte.
+ * - `fillAt`/`fillRatio` cortam a célula que está sendo baixada agora;
+ * - `edge` desenha a fronteira do que já está no disco;
+ * - `shade` (0..1) dá profundidade à barra de rede: quanto melhor a rede cobre
+ *   a faixa, mais viva ela fica — a cor continua dizendo o estado;
+ * - `live` faz a célula em andamento cintilar.
+ */
+function SegmentedBar({
+  tones,
+  shade,
+  fillAt = -1,
+  fillRatio = 1,
+  edge = -1,
+  live = false,
+  label,
+}: {
+  tones: SegmentTone[];
+  shade?: number[];
+  fillAt?: number;
+  fillRatio?: number;
+  edge?: number;
+  live?: boolean;
+  label?: string;
+}) {
+  const total = tones.length;
+  if (total === 0) {
+    return <div className={BAR_TRACK} />;
+  }
+  return (
+    <div className={BAR_TRACK} role="img" aria-label={label}>
+      <div className="flex h-full">
+        {tones.map((tone, index) => {
+          const segment = SEGMENT[tone];
+          const inflight = index === fillAt;
+          const width = tone === 'idle' ? 0 : (inflight ? Math.max(0, Math.min(1, fillRatio)) : 1) * 100;
+          const offer = shade?.[index];
+          return (
+            <span
+              key={index}
+              className="relative h-full min-w-px flex-1 overflow-hidden"
+              style={{ background: segment.soft }}
+            >
+              {width > 0 && (
+                <span
+                  className={
+                    'absolute inset-y-0 left-0 block transition-[width] duration-500 ease-out' +
+                    (live && inflight ? ' bar-shimmer' : '')
+                  }
+                  style={{
+                    width: width + '%',
+                    background: `linear-gradient(180deg, ${segment.top} 0%, ${segment.flat} 100%)`,
+                    // o que está no disco tem opacidade cheia; o que vem da rede
+                    // respira conforme a cobertura — vale para as duas barras
+                    opacity: offer == null || tone === 'downloaded' ? 1 : 0.62 + 0.38 * offer,
+                  }}
+                />
+              )}
+            </span>
+          );
+        })}
+      </div>
+      {edge >= 0 && (
+        <span
+          className="pointer-events-none absolute inset-y-0 w-px"
+          style={{ left: `calc(${((edge + 1) / total) * 100}% - 0.5px)`, background: EDGE_FADE, boxShadow: '0 0 6px var(--edge-glow)' }}
+        />
       )}
     </div>
   );
@@ -146,33 +215,22 @@ function ProgressBar({
 
 function BarRow({
   label,
-  value,
-  fill,
-  glow,
   display,
-  pieces,
-  shimmer,
   tip,
+  children,
 }: {
   label: string;
-  value: number;
-  fill: string;
-  glow: string;
   display: string;
-  pieces?: number[];
-  shimmer?: boolean;
   tip: string;
+  children: React.ReactNode;
 }) {
   return (
-    <div className="flex items-center gap-3">
-      <span className="w-[88px] shrink-0 text-[11px] text-[var(--text-faint)]">{label}</span>
-      <div className="min-w-0 flex-1">
-        <ProgressBar value={value} fill={fill} glow={glow} pieces={pieces} shimmer={shimmer} />
-      </div>
-      <span
-        className="w-[84px] shrink-0 text-right text-[11px] tabular-nums text-[var(--text-muted)]"
-        data-tip={tip}
-      >
+    <div className={BAR_GRID}>
+      <span className="truncate text-[11px] leading-none text-[var(--text-faint)]" data-tip={tip}>
+        {label}
+      </span>
+      <div className="min-w-0">{children}</div>
+      <span className="truncate text-right text-[10.5px] tabular-nums leading-none text-[var(--text-muted)]" data-tip={tip}>
         {display}
       </span>
     </div>
@@ -180,32 +238,73 @@ function BarRow({
 }
 
 /**
- * Barra de disponibilidade: azul-escuro suave de fundo, roxo forte onde mais
- * peers conectados têm aquelas peças — nunca chega perto de branco.
+ * Faixa -> cor. A ordem de prioridade é a mesma da legenda: o que está no
+ * disco manda (roxo); numa faixa ainda intocada, o que a rede oferece decide
+ * entre comum (verde), raro (azul) e indisponível (vermelho).
  */
-function availabilityGradient(availability: number[]): string {
-  const total = availability.length;
-  if (total === 0) return AVAIL_FILL;
-  // média de 3 trechos: variações de um trecho só não viram listras na barra
-  const smooth = availability.map((_, index) => {
-    const from = Math.max(0, index - 1);
-    const to = Math.min(total - 1, index + 1);
-    let sum = 0;
-    for (let i = from; i <= to; i += 1) sum += availability[i];
-    return sum / (to - from + 1);
+function distributionTones(map: PieceMap): SegmentTone[] {
+  return map.pieces.map((count, index) => {
+    if (count === 0) return 'idle';
+    const have = map.have[index] ?? 0;
+    const bucket = map.downloadedBucket[index] ?? 0;
+    // roxo quando a faixa começou a baixar, mesmo que só parte das peças
+    if (have > 0 || bucket > 0) return 'downloaded';
+    return availabilityTone(map, index);
   });
-  const best = Math.max(...smooth);
-  if (best <= 0) return AVAIL_FILL;
-  const stops = smooth.map((value, index) => {
-    const weight = Math.min(1, value / best) ** 0.8;
-    // rgb(23,31,69) azul-escuro → rgb(94,53,177) roxo saturado mas contido
-    const red = Math.round(23 + (94 - 23) * weight);
-    const green = Math.round(31 + (53 - 31) * weight);
-    const blue = Math.round(69 + (177 - 69) * weight);
-    const at = (((index + 0.5) / total) * 100).toFixed(2);
-    return `rgb(${red},${green},${blue}) ${at}%`;
-  });
-  return `linear-gradient(90deg, ${stops.join(',')})`;
+}
+
+/** Legenda das barras segmentadas: só os estados que existem de fato. */
+function PieceLegend({ tones }: { tones: SegmentTone[] }) {
+  const t = useT();
+  const names: Record<SegmentTone, string> = {
+    downloaded: t.legendDownloaded,
+    common: t.legendCommon,
+    rare: t.legendRare,
+    missing: t.legendUnavailable,
+    idle: t.legendNotDownloaded,
+  };
+  const order: SegmentTone[] = ['downloaded', 'common', 'rare', 'missing', 'idle'];
+  const present = new Set(tones);
+  const items = order.filter((tone) => present.has(tone));
+  if (items.length === 0) return null;
+  return (
+    <div className={BAR_GRID}>
+      <span />
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        {items.map((tone) => (
+          <span key={tone} className="flex items-center gap-1.5 text-[10px] leading-none text-[var(--text-faint)]">
+            <span
+              className="h-1.5 w-1.5 shrink-0 rounded-full ring-1 ring-inset ring-hi/15"
+              style={{ background: SEGMENT[tone].flat }}
+            />
+            {names[tone]}
+          </span>
+        ))}
+      </div>
+      <span />
+    </div>
+  );
+}
+
+/**
+ * Faixa -> cor da barra de rede. O que já está no disco não aparece aqui (é a
+ * barra de distribuição que mostra isso): para uma faixa baixada contamos as
+ * outras fontes; para uma faixa vazia contamos as peças que alguém oferece.
+ * Metade ou menos = rara; ninguém oferece = indisponível.
+ */
+function availabilityTone(map: PieceMap, index: number): SegmentTone {
+  const count = map.pieces[index] ?? 0;
+  if (count === 0) return 'idle';
+  const have = map.have[index] ?? 0;
+  const sources = map.sources[index] ?? 0;
+  if (have === 0) {
+    // barra de rede: nada da faixa está no disco, então só a rede conta
+    if (sources === 0) return 'missing';
+    return sources * 2 <= count ? 'rare' : 'common';
+  }
+  const common = map.common[index] ?? 0;
+  if (common === 0) return 'rare';
+  return common * 2 <= have ? 'rare' : 'common';
 }
 
 function Overview({ torrent, details, t, locale }: { torrent: Torrent; details: TorrentDetails | null; t: ReturnType<typeof useT>; locale: ReturnType<typeof useLocale> }) {
@@ -217,28 +316,45 @@ function Overview({ torrent, details, t, locale }: { torrent: Torrent; details: 
   const hasMeta = torrent.size > 0 || (details?.files.length ?? 0) > 0;
   const remaining = Math.max(0, torrent.size - torrent.downloaded);
 
-  // Barras de peças: o motor manda quantas peças há em cada coluna, quantas já
-  // temos e quantos peers conectados anunciaram cada uma.
-  const { pieces, have, availability } = details?.pieceMap ?? EMPTY_PIECE_MAP;
-  const haveFractions = pieces.map((count, index) => (count > 0 ? (have[index] ?? 0) / count : 0));
+  // Barras de peças: o motor conta, peça a peça, o que já temos e o que cada
+  // peer conectado anunciou; aqui só reduzimos essas contagens a faixas.
+  const pieceMap = details?.pieceMap ?? EMPTY_PIECE_MAP;
+  const { pieces, have, sources } = pieceMap;
   const pieceTotal = pieces.reduce((sum, count) => sum + count, 0);
-  const bestAvailability = availability.length > 0 ? Math.max(...availability) : 0;
-  const averageSources =
-    pieceTotal > 0
-      ? availability.reduce((sum, value, index) => sum + value * (pieces[index] ?? 0), 0) / pieceTotal
-      : 0;
+  const distribution = hasMeta && pieceTotal > 0 ? distributionTones(pieceMap) : [];
+  const availability = hasMeta && pieceTotal > 0 ? pieces.map((_, index) => availabilityTone(pieceMap, index)) : [];
+  const piecesHave = have.reduce((sum, count) => sum + count, 0);
+  const piecesWithSource = sources.reduce((sum, count) => sum + count, 0);
   const connectedPeers = torrent.peers.connected + torrent.seeds.connected;
+  const downloading = torrent.status === 'downloading';
+  // faixa onde a descarga está acontecendo agora: a última com peças baixadas
+  const inflight = (() => {
+    for (let index = distribution.length - 1; index >= 0; index -= 1) {
+      if (distribution[index] === 'downloaded') return index;
+    }
+    return -1;
+  })();
+  // quanto daquela faixa já chegou, para a barra não arredondar a ponta
+  const inflightRatio =
+    inflight >= 0
+      ? Math.max(0, Math.min(1, (pieceMap.downloadedBucket[inflight] ?? 0) / Math.max(1, (pieces[inflight] ?? 0) * 5)))
+      : 1;
+  const inflightPartial = inflight >= 0 && inflightRatio < 1 ? inflight : -1;
+  // profundidade da barra de rede: cobertura da rede naquela faixa (0..1).
+  // onde já temos peças, é quanto do que temos outros peers também têm;
+  // onde ainda não temos nada, é quanto da faixa a rede consegue oferecer.
+  const availabilityShade = pieces.map((count, index) => {
+    if (count === 0) return 1;
+    const haveCount = have[index] ?? 0;
+    if (haveCount === 0) return Math.max(0, Math.min(1, (sources[index] ?? 0) / count));
+    return Math.max(0, Math.min(1, (pieceMap.common[index] ?? 0) / haveCount));
+  });
   const availabilityDisplay =
     !hasMeta || pieceTotal === 0
       ? '—'
       : connectedPeers === 0
-        ? 'sem peers'
-        : t.sources(averageSources.toFixed(1).replace('.', ','));
-  const availabilityFill =
-    hasMeta && pieceTotal > 0 && connectedPeers > 0 && bestAvailability > 0
-      ? availabilityGradient(availability)
-      : '';
-  const availabilityBar = availabilityFill ? 1 : 0;
+        ? t.noPeers
+        : t.piecesAvailable(t.pieceCount(piecesWithSource), t.pieceCount(pieceTotal));
 
   const addTag = () => {
     const tag = tagInput.trim();
@@ -262,25 +378,37 @@ function Overview({ torrent, details, t, locale }: { torrent: Torrent; details: 
         </div>
       )}
 
-      <div className="mb-4 space-y-2">
+      <div className="mb-4 space-y-2.5 rounded-field border border-line bg-panel-2/40 px-3 py-3">
         <BarRow
-          label={t.downloaded}
-          value={torrent.progress}
-          fill={PURPLE_FILL}
-          glow="rgba(167,139,250,0.30)"
+          label={t.downloadProgress}
           display={hasMeta ? formatPercent(torrent.progress, 1) : t.waiting}
-          pieces={hasMeta ? haveFractions : undefined}
-          shimmer={torrent.status === 'downloading'}
-          tip={t.piecesAheadTip}
-        />
+          tip={t.downloadProgressTip}
+        >
+          <ProgressBar value={torrent.progress} shimmer={downloading} />
+        </BarRow>
         <BarRow
-          label={t.availability}
-          value={availabilityBar}
-          fill={availabilityFill || AVAIL_FILL}
-          glow="rgba(167,139,250,0.30)"
+          label={t.pieceDistribution}
+          display={pieceTotal > 0 ? t.pieceRatio(piecesHave, pieceTotal) : '—'}
+          tip={t.pieceDistributionTip}
+        >
+          <SegmentedBar
+            tones={distribution}
+            label={t.pieceDistributionTip}
+            shade={availabilityShade}
+            fillAt={inflightPartial}
+            fillRatio={inflightRatio}
+            edge={downloading && inflight >= 0 ? inflight : -1}
+            live={downloading}
+          />
+        </BarRow>
+        <BarRow
+          label={t.networkAvailability}
           display={availabilityDisplay}
-          tip={t.availabilityTip}
-        />
+          tip={t.networkAvailabilityTip}
+        >
+          <SegmentedBar tones={availability} shade={availabilityShade} label={t.networkAvailabilityTip} />
+        </BarRow>
+        {availability.length > 0 && <PieceLegend tones={[...distribution, ...availability]} />}
       </div>
 
       <SectionTitle>{t.transferSection}</SectionTitle>
@@ -542,10 +670,10 @@ function Files({ torrent, details, t }: { torrent: Torrent; details: TorrentDeta
           return (
             <div
               key={file.index}
-              className="grid grid-cols-[24px_minmax(0,1fr)_90px_120px] items-center gap-3 border-b border-[#1c2026] px-3 py-2 last:border-b-0"
+              className="grid grid-cols-[24px_minmax(0,1fr)_90px_120px] items-center gap-3 border-b border-edge px-3 py-2 last:border-b-0"
             >
               <button
-                className="flex h-5 w-5 items-center justify-center rounded text-[var(--text-faint)] hover:text-white disabled:opacity-40"
+                className="flex h-5 w-5 items-center justify-center rounded text-[var(--text-faint)] hover:text-paper disabled:opacity-40"
                 onClick={() => toggle(file)}
                 disabled={disabled}
                 data-tip={file.wanted ? t.dontDownloadFile : t.downloadFile}
@@ -553,14 +681,14 @@ function Files({ torrent, details, t }: { torrent: Torrent; details: TorrentDeta
                 {file.wanted ? <CheckSquare size={14} className="text-accent" /> : <Square size={14} />}
               </button>
               <div className="min-w-0">
-                <p className={'truncate text-[11.5px] ' + (file.wanted ? 'text-[#dfe4ea]' : 'text-[var(--text-faint)] line-through')}>
+                <p className={'truncate text-[11.5px] ' + (file.wanted ? 'text-fg-hi' : 'text-[var(--text-faint)] line-through')}>
                   {file.name}
                 </p>
                 <p className="truncate text-[10px] text-[var(--text-faint)]">{file.path}</p>
               </div>
               <span className="text-right text-[11px] tabular-nums text-[var(--text-muted)]">{formatBytes(file.size)}</span>
               <div className="flex items-center gap-2">
-                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[#0b0d12]">
+                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-well">
                   <div
                     className={'h-full rounded-full ' + (progress >= 1 ? 'bg-green' : 'bg-accent')}
                     style={{ width: progress * 100 + '%' }}
@@ -600,7 +728,7 @@ function Peers({ torrent, t }: { torrent: Torrent; t: ReturnType<typeof useT> })
         {rows.map((item) => (
           <div key={item.label} className="rounded-field border border-line bg-panel-2/50 px-3 py-2.5">
             <p className="text-[10px] uppercase tracking-wide text-[var(--text-faint)]">{item.label}</p>
-            <p className="mt-1 text-[17px] font-semibold tabular-nums text-[#dfe4ea]">
+            <p className="mt-1 text-[17px] font-semibold tabular-nums text-fg-hi">
               {item.value === null ? '—' : item.value}
             </p>
           </div>
@@ -649,7 +777,7 @@ function Trackers({ details, t }: { details: TorrentDetails | null; t: ReturnTyp
         </div>
         <div className="max-h-[220px] overflow-auto">
           {details.trackers.map((tracker) => (
-            <div key={tracker.url} className="border-b border-[#1c2026] px-3 py-2 last:border-b-0">
+            <div key={tracker.url} className="border-b border-edge px-3 py-2 last:border-b-0">
               <span className="block truncate font-mono text-[11px] text-[var(--text-muted)]" data-tip={tracker.url}>
                 {tracker.url}
               </span>
@@ -707,7 +835,7 @@ function DetailsPanelComponent({
                 onClick={() => setTab(td.id)}
                 className={
                   'relative flex items-center gap-1.5 px-3 py-2.5 text-[11.5px] font-medium transition-colors ' +
-                  (active ? 'text-white' : 'text-[var(--text-faint)] hover:text-[var(--text-muted)]')
+                  (active ? 'text-paper' : 'text-[var(--text-faint)] hover:text-[var(--text-muted)]')
                 }
               >
                 <Icon size={12} />
@@ -770,12 +898,12 @@ function DetailsPanelComponent({
               <span className="min-w-0 truncate text-[11.5px] font-medium text-[var(--text-muted)]">
                 {selected.name}
               </span>
-              <span className="h-[3px] w-14 shrink-0 overflow-hidden rounded-full bg-[#0b0d12]">
+              <span className="h-[3px] w-14 shrink-0 overflow-hidden rounded-full bg-well">
                 <span
                   className={'block h-full rounded-full' + (selected.status === 'downloading' ? ' bar-shimmer' : '')}
                   style={{
                     width: `${Math.min(selected.progress * 100, 100)}%`,
-                    background: 'linear-gradient(90deg, #8b5cf6, #a78bfa)',
+                    background: 'linear-gradient(90deg, rgb(var(--accent-strong-rgb)), rgb(var(--accent-rgb)))',
                   }}
                 />
               </span>
@@ -802,14 +930,14 @@ function DetailsPanelComponent({
             {/* direita: saúde da rede + expandir */}
             <div className="flex shrink-0 items-center gap-3">
               <span className="text-[11px] tabular-nums text-[var(--text-faint)]">
-                Seeds:{' '}
+                {t.colSeeds}:{' '}
                 <span className="text-green">{selected.seeds.connected}</span>
                 {selected.seeds.total !== null ? `/${selected.seeds.total}` : ''}
               </span>
               <button
                 className="btn-icon !h-6 !w-6 shrink-0"
-                data-tip="Expandir painel de detalhes"
-                aria-label="Expandir painel de detalhes"
+                data-tip={t.expandDetails}
+                aria-label={t.expandDetails}
                 onClick={onToggle}
               >
                 <ChevronUp size={13} />
@@ -819,14 +947,14 @@ function DetailsPanelComponent({
         ) : (
           <>
             <Activity size={12} className="shrink-0 text-accent" />
-            <span className="shrink-0 text-[11.5px] font-medium text-[var(--text-muted)]">Detalhes</span>
+            <span className="shrink-0 text-[11.5px] font-medium text-[var(--text-muted)]">{t.details}</span>
             <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--text-faint)]">
               {t.noTorrentSelected}
             </span>
             <button
               className="btn-icon !h-6 !w-6 shrink-0"
-              data-tip="Expandir painel de detalhes"
-              aria-label="Expandir painel de detalhes"
+              data-tip={t.expandDetails}
+              aria-label={t.expandDetails}
               onClick={onToggle}
             >
               <ChevronUp size={13} />

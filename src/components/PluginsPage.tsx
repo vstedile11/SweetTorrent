@@ -213,7 +213,7 @@ export const PluginsPage = memo(function PluginsPage() {
         <div className='min-w-0'>
           <div className='flex items-center gap-2'>
             <Plug size={15} className='text-accent' />
-            <h2 className='text-[14px] font-semibold tracking-tight text-white'>Plugins</h2>
+            <h2 className='text-[14px] font-semibold tracking-tight text-paper'>Plugins</h2>
             <span className='rounded-full bg-panel-2 px-2 py-[1px] text-[10.5px] text-[var(--text-muted)]'>
               {!ready
                 ? t.loadingPlugins
@@ -228,7 +228,7 @@ export const PluginsPage = memo(function PluginsPage() {
         </div>
         <div className='flex shrink-0 items-center gap-0.5 rounded-full border border-line bg-panel-2/60 p-[3px]'>
           <button
-            className='flex h-7 w-7 items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:bg-panel-3 hover:text-white disabled:opacity-40'
+            className='flex h-7 w-7 items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:bg-panel-3 hover:text-paper disabled:opacity-40'
             data-tip={t.reloadPlugins}
             aria-label={t.reloadPlugins}
             onClick={() => void refreshAll()}
@@ -237,7 +237,7 @@ export const PluginsPage = memo(function PluginsPage() {
             <RefreshCw size={13} className={busy === 'reload' ? 'animate-spin' : ''} />
           </button>
           <button
-            className='flex h-7 w-7 items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:bg-panel-3 hover:text-white'
+            className='flex h-7 w-7 items-center justify-center rounded-full text-[var(--text-muted)] transition-colors hover:bg-panel-3 hover:text-paper'
             data-tip={t.openPluginsFolder}
             aria-label={t.openPluginsFolder}
             onClick={() => void pluginsApi.openDir()}
@@ -294,7 +294,7 @@ export const PluginsPage = memo(function PluginsPage() {
                     <Loader2 size={11} className='animate-spin' />
                     {t.loadingCatalog}</span>
                 ) : updates > 0 ? (
-                  <span className='rounded-full bg-[#f59e0b]/15 px-2 py-[1px] text-[10px] font-semibold text-[#fbbf24] ring-1 ring-[#f59e0b]/30'>
+                  <span className='rounded-full bg-amber/15 px-2 py-[1px] text-[10px] font-semibold text-amber ring-1 ring-amber/30'>
                     {t.updatesAvailable(updates)}</span>
                 ) : null}
               </div>
@@ -385,21 +385,21 @@ function RemovePluginDialog({
   if (!card) return null;
   return (
     <div className='fixed inset-0 z-50 flex items-center justify-center p-6'>
-      <div className='absolute inset-0 bg-black/60 backdrop-blur-[2px]' onClick={onClose} />
+      <div className='absolute inset-0 scrim backdrop-blur-[2px]' onClick={onClose} />
       <div className='panel fade-slide-in relative z-10 w-[480px] max-w-[92vw] p-5 shadow-modal'>
         <div className='flex items-start justify-between gap-3'>
           <div className='flex items-center gap-2.5'>
             <div className='flex h-8 w-8 items-center justify-center rounded-[10px] bg-coral/15 text-coral'>
               <Trash2 size={15} />
             </div>
-            <h2 className='text-[14px] font-semibold tracking-tight text-white'>{t.deletePlugin}</h2>
+            <h2 className='text-[14px] font-semibold tracking-tight text-paper'>{t.deletePlugin}</h2>
           </div>
           <button className='btn-icon -mr-1 -mt-1 !h-7 !w-7' onClick={onClose} aria-label={t.close}>
             <X size={15} />
           </button>
         </div>
 
-        <p className='mt-4 text-[13px] leading-relaxed text-[#d6dbe2]'>{t.deletePluginConfirm(card.name)}</p>
+        <p className='mt-4 text-[13px] leading-relaxed text-fg-bright'>{t.deletePluginConfirm(card.name)}</p>
         <p className='mt-2 text-[12px] leading-relaxed text-[var(--text-muted)]'>{t.deletePluginNote}</p>
 
         <div className='mt-5 flex items-center justify-end gap-2'>
@@ -441,8 +441,8 @@ const FilterTab = memo(function FilterTab({
       className={
         'inline-flex h-7 items-center gap-1.5 rounded-full px-3 text-[11.5px] font-medium transition-colors ' +
         (active
-          ? 'bg-panel-3 text-white shadow-sm ring-1 ring-line'
-          : 'text-[var(--text-muted)] hover:text-white')
+          ? 'bg-panel-3 text-paper shadow-sm ring-1 ring-line'
+          : 'text-[var(--text-muted)] hover:text-paper')
       }
     >
       {label}
@@ -465,12 +465,12 @@ function EmptyState({ filter, root, t }: { filter: Filter; root: string; t: Mess
         <Plug size={16} className='text-accent' />
       </span>
       <div className='min-w-0 flex-1'>
-        <p className='text-[12.5px] font-medium text-white'>
+        <p className='text-[12.5px] font-medium text-paper'>
           {installedOnly ? t.noPluginAvailable : t.noPluginAvailable}
         </p>
         <p className='mt-0.5 text-[11px] leading-relaxed text-[var(--text-muted)]'>
           {installedOnly ? t.seeAllTabOrPlaceFolder : t.placeFolderIn}
-          <code className='break-all rounded bg-panel-3 px-1 py-[1px] text-[10px] text-[#c4b5fd]'>
+          <code className='break-all rounded bg-panel-3 px-1 py-[1px] text-[10px] text-accent-ink'>
             {root || '...'}
           </code>
         </p>
@@ -491,11 +491,11 @@ const STATE_BASE =
   'inline-flex h-[24px] w-[110px] shrink-0 items-center justify-center gap-1.5 rounded-full text-[9.5px] font-bold uppercase tracking-[0.06em] transition-colors disabled:cursor-default';
 
 const STATE_STYLE: Record<CardState, string> = {
-  installed: 'bg-green/15 text-[#7fe0a0] ring-1 ring-green/25',
-  available: 'bg-panel-3/70 text-[var(--text-muted)] ring-1 ring-line hover:bg-panel-3 hover:text-white',
+  installed: 'bg-green/15 text-green ring-1 ring-green/25',
+  available: 'bg-panel-3/70 text-[var(--text-muted)] ring-1 ring-line hover:bg-panel-3 hover:text-paper',
   update:
-    'bg-[#f59e0b]/15 text-[#fbbf24] ring-1 ring-[#f59e0b]/35 hover:bg-[#f59e0b]/25 hover:text-[#fcd34d]',
-  updating: 'bg-[#f59e0b]/15 text-[#fbbf24] ring-1 ring-[#f59e0b]/35 opacity-80',
+    'bg-amber/15 text-amber ring-1 ring-amber/35 hover:bg-amber/25 hover:text-amber',
+  updating: 'bg-amber/15 text-amber ring-1 ring-amber/35 opacity-80',
 };
 
 function stateLabel(state: CardState, t: Messages): string {
@@ -593,7 +593,7 @@ const PluginCard = memo(function PluginCard({
             (broken
               ? 'bg-coral/10 text-coral ring-coral/20'
               : card.installed && card.enabled
-                ? 'bg-accent/15 text-accent ring-accent/30 shadow-[inset_0_0_10px_rgba(167,139,250,0.35),0_0_14px_rgba(139,92,246,0.28)]'
+                ? 'bg-accent/15 text-accent ring-accent/30 shadow-[inset_0_0_10px_var(--glow-accent),0_0_14px_var(--glow-accent-strong)]'
                 : 'bg-panel-3 text-[var(--text-faint)] ring-line')
           }
         >
@@ -602,7 +602,7 @@ const PluginCard = memo(function PluginCard({
 
         <div className='min-w-0 flex-1'>
           <div className='flex min-w-0 items-center gap-2'>
-            <span className='min-w-0 truncate text-[13px] font-semibold text-white'>
+            <span className='min-w-0 truncate text-[13px] font-semibold text-paper'>
               {card.name}
             </span>
 
@@ -641,7 +641,7 @@ const PluginCard = memo(function PluginCard({
               className={
                 'flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded-full transition-colors ' +
                 (card.installed
-                  ? 'bg-[#ef4444]/10 text-[#f87171] ring-1 ring-[#ef4444]/25 hover:bg-[#ef4444]/20 hover:text-[#fca5a5] disabled:opacity-40'
+                  ? 'bg-coral/10 text-coral ring-1 ring-coral/25 hover:bg-coral/20 hover:text-coral disabled:opacity-40'
                   : 'text-[var(--text-faint)] opacity-30 ring-1 ring-line/40')
               }
             >
@@ -676,7 +676,7 @@ const PluginCard = memo(function PluginCard({
           >
             <span
               className={
-                'inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform ' +
+                'inline-block h-3.5 w-3.5 rounded-full bg-paper shadow-[0_1px_3px_var(--switch-shadow)] transition-transform ' +
                 (card.enabled ? 'translate-x-[19px]' : 'translate-x-[3px]')
               }
             />
@@ -700,7 +700,7 @@ const PluginCard = memo(function PluginCard({
       {/* rodapé: selo Official do que veio do catálogo */}
       {!broken && card.catalogVersion ? (
         <div className='mt-3 flex items-center gap-2.5 border-t border-line/60 pt-2.5'>
-          <span className='rounded-full bg-[#3b82f6]/15 px-2.5 py-[3px] text-[10.5px] font-semibold text-[#7db4ff] ring-1 ring-[#60a5fa]/25'>{t.official}</span>
+          <span className='rounded-full bg-blue/15 px-2.5 py-[3px] text-[10.5px] font-semibold text-blue ring-1 ring-blue/25'>{t.official}</span>
         </div>
       ) : null}
     </div>

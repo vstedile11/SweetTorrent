@@ -58,15 +58,25 @@ pub fn plugins_root(plugins: State<'_, Plugins>) -> String {
 #[tauri::command]
 pub fn plugins_open_dir(plugins: State<'_, Plugins>) -> Result<(), String> {
     let dir = plugins.root().to_path_buf();
-    std::fs::create_dir_all(&dir).map_err(|err| format!("não consegui criar a pasta: {err}"))?;
+    std::fs::create_dir_all(&dir).map_err(|err| trf!("could not create the folder: {err}", "não consegui criar a pasta: {err}"))?;
     tauri_plugin_opener::open_path(dir.to_string_lossy().into_owned(), None::<&str>)
-        .map_err(|err| format!("não consegui abrir a pasta: {err}"))
+        .map_err(|err| trf!("could not open the folder: {err}", "não consegui abrir a pasta: {err}"))
 }
 
 /// HTML do plugin já pronto (assets relativos inlinados) para o iframe.
 #[tauri::command]
 pub fn plugin_bundle(plugins: State<'_, Plugins>, id: String) -> Result<String, String> {
     plugins.bundle(&id)
+}
+
+/// Resolve um ícone de UI do plugin para um data URI seguro (asset do pacote).
+#[tauri::command]
+pub fn plugin_resolve_icon(
+    plugins: State<'_, Plugins>,
+    id: String,
+    icon: String,
+) -> Result<String, String> {
+    plugins.resolve_icon(&id, &icon)
 }
 
 /// Catálogo da loja (GitHub) cruzado com o que já está instalado.

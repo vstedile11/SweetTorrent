@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::commands::AppState;
+use crate::locale::tr;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -81,6 +82,11 @@ pub struct GuardianRuntime {
     pub last_ip: Option<String>,
     /// Hashes que a guarda pausou (para retomar só esses quando o túnel volta).
     pub paused_by_guard: Vec<String>,
+    /// Quantas vezes `paused_by_guard` foi reescrito. Uma pausa pode levar
+    /// segundos (snapshot + pause por torrent) e, nesse meio-tempo, o outro
+    /// tick pode já ter reiniciado o motor e fechado o ciclo; a geração impede
+    /// que a decisão velha grave por cima da nova.
+    pub generation: u64,
     pub events: Vec<GuardianEvent>,
 }
 
@@ -102,6 +108,7 @@ static RUNTIME: RwLock<GuardianRuntime> = RwLock::new(GuardianRuntime {
     ip: None,
     last_ip: None,
     paused_by_guard: Vec::new(),
+    generation: 0,
     events: Vec::new(),
 });
 static FILE: OnceLockPath = OnceLockPath::new();
@@ -198,9 +205,11 @@ pub fn set_config(cfg: GuardianConfig) {
     if cfg.enabled != previous.enabled || cfg.device != previous.device {
         push_event(
             if cfg.enabled {
-                format!("guarda ativada ({}), modo {:?}", cfg.device, cfg.mode)
+                // A linha de evento entra num histórico que sobrevive à troca de
+                // idioma: fica em inglês para não virar meia frase depois.
+                format!("guard enabled ({}), mode {:?}", cfg.device, cfg.mode)
             } else {
-                "guarda desativada".to_string()
+                "guard disabled".to_string()
             },
             if cfg.enabled { "ok" } else { "warn" },
         );
@@ -295,17 +304,24 @@ async fn tick(app: &AppHandle) {
         };
         push_event(text.clone(), "warn");
         if cfg.mode == GuardianMode::Strict {
+            // A pausa é registrada antes do restart: o motor novo substitui o
+            // antigo, mas quem manda em "o que a guarda pausou" é este estado.
+            let generation = RUNTIME.read().generation;
             let paused_now = pause_all(app).await;
             let mut runtime = RUNTIME.write();
-            if runtime.paused_by_guard.is_empty() {
+            if runtime.paused_by_guard.is_empty() && runtime.generation == generation {
                 runtime.paused_by_guard = paused_now;
+                runtime.generation += 1;
             }
             let _ = app.emit(
                 "plugins:notify",
                 serde_json::json!({
                     "plugin": "IP Guardian",
-                    "title": "Tráfego pausado pelo IP Guardian",
-                    "body": format!("{text} — downloads e uploads pausados; sem fallback para a rede comum."),
+                    "title": tr("IP Guardian paused traffic", "Tráfego pausado pelo IP Guardian"),
+                    "body": trf!(
+                        "{text} — downloads and uploads paused; no fallback to the regular network.",
+                        "{text} — downloads e uploads pausados; sem fallback para a rede comum."
+                    ),
                 }),
             );
         } else {
@@ -313,8 +329,11 @@ async fn tick(app: &AppHandle) {
                 "plugins:notify",
                 serde_json::json!({
                     "plugin": "IP Guardian",
-                    "title": "Túnel fora do ar",
-                    "body": format!("{text} (Modo Alerta: nada foi pausado)"),
+                    "title": tr("Tunnel is offline", "Túnel fora do ar"),
+                    "body": trf!(
+                        "{text} (Alert mode: nothing was paused)",
+                        "{text} (Modo Alerta: nada foi pausado)"
+                    ),
                 }),
             );
         }
@@ -325,34 +344,54 @@ async fn tick(app: &AppHandle) {
     // guarda estrita ligada com o túnel já caído (ex.: boot sem VPN): pausa na
     // hora, mesmo sem "transição" — senão o motor sairia solto pelo Wi-Fi
     if cfg.enabled && cfg.mode == GuardianMode::Strict && !is_up && paused.is_empty() && !lost {
+        let generation = RUNTIME.read().generation;
         let paused_now = pause_all(app).await;
         let paused_something = {
             let mut runtime = RUNTIME.write();
-            runtime.paused_by_guard = paused_now;
-            !runtime.paused_by_guard.is_empty()
+            if runtime.generation != generation {
+                // outro ciclo já decidiu enquanto pausávamos
+                false
+            } else {
+                runtime.paused_by_guard = paused_now;
+                runtime.generation += 1;
+                !runtime.paused_by_guard.is_empty()
+            }
         };
         // push_event pega RUNTIME de novo: nunca chame segurando o guard.
         if paused_something {
             push_event("tunnel down at activation — traffic paused".to_string(), "warn");
         }
+        // O motor nasce de novo amarrado (ou não) à interface: o restart é o
+        // mesmo dos dois lados, só depois de decidir o que fica pausado.
+        let _ = app.state::<AppState>().restart_engine(app).await;
     }
 
     if regained {
         push_event(format!("tunnel {} back up", cfg.device), "ok");
-        let _ = app.state::<AppState>().restart_engine(app).await;
-        if !paused.is_empty() {
-            resume_all(app, &paused).await;
-        }
+        // O novo motor lê o store do disco; as pausas da guarda zeraam aqui.
         {
             let mut runtime = RUNTIME.write();
             runtime.paused_by_guard.clear();
+            runtime.generation += 1;
+        }
+        let _ = app.state::<AppState>().restart_engine(app).await;
+        if !paused.is_empty() {
+            resume_all(app, &paused).await;
         }
         let _ = app.emit(
             "plugins:notify",
             serde_json::json!({
                 "plugin": "IP Guardian",
-                "title": "Interface protegida de volta",
-                "body": format!("{} retomado pelo IP Guardian.", if cfg.mode == GuardianMode::Strict { "tráfego" } else { "monitoramento" }),
+                "title": tr("Protected interface is back", "Interface protegida de volta"),
+                "body": trf!(
+                    "{what} resumed by IP Guardian.",
+                    "{what} retomado pelo IP Guardian.",
+                    what = if cfg.mode == GuardianMode::Strict {
+                        tr("Traffic", "Tráfego")
+                    } else {
+                        tr("Monitoring", "Monitoramento")
+                    }
+                ),
             }),
         );
     }
@@ -368,7 +407,10 @@ async fn pause_all(app: &AppHandle) -> Vec<String> {
         if torrent.user_paused || torrent.status == "paused" || torrent.status == "error" {
             continue;
         }
-        if engine.pause(&torrent.info_hash).await.is_ok() {
+        // `pause_quietly`: a guarda retoma o que ela mesma pausou, então isso
+        // não pode virar "pausa do usuário" (com o túnel fora do ar logo no
+        // boot, esses torrents ficariam pausados para sempre).
+        if engine.pause_quietly(&torrent.info_hash).await.is_ok() {
             paused.push(torrent.info_hash);
         }
     }
@@ -435,8 +477,11 @@ pub async fn release_if_owned_by(app: &AppHandle, plugin_id: &str) {
         "plugins:notify",
         serde_json::json!({
             "plugin": "IP Guardian",
-            "title": "Guarda liberada",
-            "body": "O plugin que ativou o IP Guardian foi desativado; o motor voltou ao modo normal.",
+            "title": tr("Guard released", "Guarda liberada"),
+            "body": tr(
+                "the plugin that turned IP Guardian on was disabled; the engine is back to normal mode.",
+                "o plugin que ativou o IP Guardian foi desativado; o motor voltou ao modo normal.",
+            ),
         }),
     );
     let _ = app.state::<AppState>().restart_engine(app).await;

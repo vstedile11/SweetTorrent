@@ -1,5 +1,5 @@
 use std::{
-    collections::VecDeque,
+    collections::HashSet,
     io::SeekFrom,
     sync::{
         Arc,
@@ -25,7 +25,12 @@ use super::{ManagedTorrentHandle, TorrentMetadata};
 
 type StreamId = usize;
 
-// 32 mb lookahead by default.
+/// O quanto de cada stream é pedido antes do resto.
+///
+/// Um leitor precisa dos bytes na ordem: pedir uma janela de 32 MB de uma vez
+/// significava que, com vários peers, cada um pegava peças espalhadas pela
+/// janela e as primeiras podiam ser as últimas a chegar. A janela é a mesma,
+/// mas o que vai para a fila prioritária sai em ordem a partir da posição.
 const PER_STREAM_BUF_DEFAULT: u64 = 32 * 1024 * 1024;
 
 struct StreamState {
@@ -49,6 +54,11 @@ impl StreamState {
         let end_id = end.div_ceil(dpl as u64).try_into().unwrap();
         (start_id..end_id).filter_map(|i| lengths.validate_piece_index(i))
     }
+
+    /// A peça da posição atual e a seguinte, em ordem.
+    fn head(&self, lengths: &Lengths) -> Vec<ValidPieceIndex> {
+        self.queue(lengths).take(2).collect()
+    }
 }
 
 #[derive(Default)]
@@ -69,36 +79,82 @@ impl TorrentStreams {
         }
     }
 
-    // Interleave 1st, 2nd etc pieces from each active stream in turn until they get 1/10th of the file .
-    pub(crate) fn iter_next_pieces<'a>(
-        &'a self,
-        lengths: &'a Lengths,
-    ) -> impl Iterator<Item = ValidPieceIndex> + 'a {
-        struct Interleave<I> {
-            all: VecDeque<I>,
+    /// Peças que um peer deve pedir antes da fila normal, em ordem contígua.
+    ///
+    /// Cada stream contribui com as peças da sua janela a partir da posição
+    /// atual, e as listas são entrelaçadas (1ª de cada, 2ª de cada, ...) para
+    /// os streams não competirem pelas mesmas posições. A ordem de saída é a
+    /// ordem de reprodução — e sem repetição: vários streams no mesmo arquivo
+    /// pediam a mesma peça várias vezes, e quem reserva só *filtra* a
+    /// duplicata no fim, então a peça que interessa podia ficar para trás.
+    ///
+    /// O resultado é materializado (o chamador precisa de `&mut` no tracker
+    /// enquanto itera); sem stream não há prioridade e quem chama fica apenas
+    /// com a lista de leitura do cabeçalho do pedido.
+    /// Sem stream a lista é vazia e quem chama fica apenas com o que o
+    /// cabeçalho do pedido já carregava.
+    // A fatia prioritária de um pedido (`iter_next_pieces_head`) é vazia sem
+    // stream, então esta versão completa serve de apoio a quem quiser a janela
+    // inteira em ordem — hoje só os testes.
+    #[allow(dead_code)]
+    pub(crate) fn iter_next_pieces(&self, lengths: &Lengths) -> Vec<ValidPieceIndex> {
+        if self.streams.is_empty() {
+            return Vec::new();
         }
 
-        impl<I: Iterator<Item = ValidPieceIndex>> Iterator for Interleave<I> {
-            type Item = ValidPieceIndex;
-
-            fn next(&mut self) -> Option<Self::Item> {
-                while let Some(mut it) = self.all.pop_front() {
-                    if let Some(piece) = it.next() {
-                        self.all.push_back(it);
-                        return Some(piece);
-                    }
-                }
-                None
-            }
-        }
-
-        let mut all: Vec<_> = self.streams.iter().map(|s| s.queue(lengths)).collect();
+        let mut queues: Vec<Vec<ValidPieceIndex>> = self
+            .streams
+            .iter()
+            .map(|s| s.queue(lengths).collect())
+            .collect();
 
         // Shuffle to decrease determinism and make queueing fairer.
         use rand::seq::SliceRandom;
-        all.shuffle(&mut rand::rng());
+        queues.shuffle(&mut rand::rng());
 
-        Interleave { all: all.into() }
+        // Entrelaça as janelas com um cursor por fila. A 1ª de cada stream sai
+        // antes das 2ª, e assim por diante: como o resultado é a prioridade da
+        // fila normal, o peer pega primeiro o que está na posição do leitor.
+        let total: usize = queues.iter().map(|q| q.len()).sum();
+        let mut seen = HashSet::with_capacity(total.min(4096));
+        let mut out = Vec::with_capacity(total.min(4096));
+        let mut cursors = vec![0usize; queues.len()];
+        loop {
+            let mut progressed = false;
+            for (q, cursor) in queues.iter().zip(cursors.iter_mut()) {
+                let Some(piece) = q.get(*cursor) else {
+                    continue;
+                };
+                *cursor += 1;
+                progressed = true;
+                if seen.insert(*piece) {
+                    out.push(*piece);
+                }
+            }
+            if !progressed {
+                break;
+            }
+        }
+        out
+    }
+
+    /// A peça de cada stream e a seguinte, uma vez só, na ordem em que o
+    /// entrelaçamento começa. É o que vai no cabeçalho do pedido de peça, que
+    /// é pequeno: só o que o leitor precisa agora entra ali.
+    pub(crate) fn iter_next_pieces_head(&self, lengths: &Lengths) -> Vec<ValidPieceIndex> {
+        if self.streams.is_empty() {
+            return Vec::new();
+        }
+        let mut seen = HashSet::new();
+        let mut out = Vec::with_capacity(self.streams.len() * 2);
+        for s in self.streams.iter() {
+            for piece in s.head(lengths) {
+                if seen.insert(piece) {
+                    out.push(piece);
+                }
+            }
+        }
+        out
     }
 
     pub(crate) fn wake_streams_on_piece_completed(
@@ -202,16 +258,17 @@ impl AsyncRead for FileStream {
             return Poll::Pending;
         }
 
-        // actually stream the piece
-        let buf = tbuf.initialize_unfilled();
+        // O resto da peça atual vem primeiro; uma peça truncada pelo buffer do
+        // leitor nunca atravessa a fronteira de uma peça.
         let file_remaining = self.file_len - self.position;
         let bytes_to_read: usize = poll_try_io!(
-            (buf.len() as u64)
+            (tbuf.remaining() as u64)
                 .min(current.piece_remaining as u64)
                 .min(file_remaining)
                 .try_into()
         );
 
+        let buf = tbuf.initialize_unfilled();
         let buf = &mut buf[..bytes_to_read];
 
         let start = Instant::now();
@@ -400,5 +457,117 @@ impl FileStream {
 
     pub fn len(&self) -> u64 {
         self.file_len
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use librqbit_core::lengths::{Lengths, ValidPieceIndex};
+
+    use super::{StreamState, TorrentStreams};
+
+    // 16 KiB por peça, como no app.
+    const DPL: u32 = 16 * 1024;
+
+    fn lengths(len: u64) -> Lengths {
+        Lengths::new(len, DPL).unwrap()
+    }
+
+    fn ids(pieces: &[ValidPieceIndex]) -> Vec<u32> {
+        pieces.iter().map(|p| p.get()).collect()
+    }
+
+    fn streams_at(file_len: u64, file_abs_offset: u64, position: u64) -> TorrentStreams {
+        let streams = TorrentStreams::default();
+        streams.streams.insert(
+            0,
+            StreamState {
+                file_id: 0,
+                file_len,
+                file_abs_offset,
+                position,
+                waker: None,
+            },
+        );
+        streams
+    }
+
+    // A fila original ignorava a posição do leitor e começava sempre no começo
+    // do arquivo: com a janela de 32 MB, a prioridade pedia o que já passou.
+    #[test]
+    fn the_reader_queue_starts_at_the_reader_position() {
+        let len = 64 * 1024;
+        let l = lengths(len);
+        let streams = streams_at(len, 0, 6 * DPL as u64);
+
+        let queue: Vec<u32> = ids(&streams.iter_next_pieces(&l));
+        assert_eq!(queue, vec![6, 7, 8, 9]);
+
+        let head: Vec<u32> = ids(&streams.iter_next_pieces_head(&l));
+        assert_eq!(head, vec![6, 7]);
+    }
+
+    // O leitor não destrava antes da peça da sua posição: a ordem de cada
+    // stream tem que sair contígua a partir dela, junto com a do outro stream.
+    #[test]
+    fn each_stream_keeps_its_own_order_between_the_pieces_of_the_others() {
+        let len = 64 * 1024;
+        let l = lengths(len);
+        let streams = TorrentStreams::default();
+        streams.streams.insert(
+            0,
+            StreamState {
+                file_id: 0,
+                file_len: len,
+                file_abs_offset: 0,
+                position: 3 * DPL as u64,
+                waker: None,
+            },
+        );
+        streams.streams.insert(
+            1,
+            StreamState {
+                file_id: 1,
+                file_len: len,
+                file_abs_offset: DPL as u64,
+                position: 0,
+                waker: None,
+            },
+        );
+
+        // Só o primeiro é entrelaçado: a 1ª de cada stream sai antes da 2ª.
+        let head: Vec<u32> = ids(&streams.iter_next_pieces_head(&l));
+        assert_eq!(head, vec![3, 1, 4, 2]);
+
+        let queue: Vec<u32> = ids(&streams.iter_next_pieces(&l));
+        assert_eq!(queue.len(), 6, "peças distintas: {queue:?}");
+
+        // Sem as peças do segundo stream, a ordem do primeiro aparece intacta.
+        let second: Vec<u32> = vec![1, 2, 3];
+        let first: Vec<u32> = queue.iter().copied().filter(|p| !second.contains(p)).collect();
+        assert_eq!(first, vec![3, 4, 5, 6, 7]);
+    }
+
+    #[test]
+    fn streams_of_the_same_file_ask_for_a_piece_once() {
+        let len = 64 * 1024;
+        let l = lengths(len);
+        let s = streams_at(len, 0, 0);
+        s.streams.insert(
+            1,
+            StreamState {
+                file_id: 0,
+                file_len: len,
+                file_abs_offset: 0,
+                position: 2 * DPL as u64,
+                waker: None,
+            },
+        );
+
+        let queue: Vec<u32> = ids(&s.iter_next_pieces(&l));
+        assert_eq!(queue, (0..4).collect::<Vec<_>>());
+
+        let head: Vec<u32> = ids(&s.iter_next_pieces_head(&l));
+        assert_eq!(head, vec![0, 2, 3]);
     }
 }

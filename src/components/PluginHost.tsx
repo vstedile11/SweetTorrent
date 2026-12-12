@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
 import { useAppStore } from '../store/appStore';
+import { useT } from '../i18n/useT';
+import { currentTheme, resolveTheme } from '../lib/theme';
 import { pluginsApi, type PluginAction, type PluginInfo, type PluginUiContribution } from '../lib/plugins';
 import {
   buildPluginDocument,
@@ -47,18 +49,29 @@ const UI_LIMIT = 8;
  * Iframe de um plugin. O `ref` registra a janela assim que o elemento existe:
  * o plugin chama a API no primeiro script, muito antes do evento `load`.
  */
+/**
+ * srcdoc com o tema já escrito na tag <html>: assim o plugin nasce com a cor
+ * certa em vez de piscar escuro antes da primeira mensagem do host.
+ */
+function stampTheme(html: string, theme: 'dark' | 'light'): string {
+  if (/<html[^>]*data-theme/.test(html)) return html;
+  if (html.includes('<html')) return html.replace('<html', `<html data-theme="${theme}"`);
+  return `<script>document.documentElement.dataset.theme=${JSON.stringify(theme)};</script>${html}`;
+}
+
 function PluginFrame({ id, html }: { id: string; html: string }) {
   const bind = useCallback(
     (node: HTMLIFrameElement | null) => registerFrame(id, node ? node.contentWindow : null),
     [id],
   );
+  const doc = useMemo(() => stampTheme(html, currentTheme()), [html]);
   return (
     <iframe
       ref={bind}
       title={`Plugin ${id}`}
-      className='min-h-0 w-full flex-1 border-0 bg-[#0b0d11]'
+      className='min-h-0 w-full flex-1 border-0 bg-[var(--panel)]'
       sandbox='allow-scripts'
-      srcDoc={html}
+      srcDoc={doc}
     />
   );
 }
@@ -84,6 +97,11 @@ function sanitizePanel(raw: unknown): { w: number; h: number; align: string } | 
   return w || h || align ? { w, h, align } : null;
 }
 
+/** Ícone como asset do pacote (caminho relativo) vs. nome legado embutido no app. */
+function isPluginAssetPath(icon: string): boolean {
+  return /[\\/]/.test(icon) || /\.(svg|png|jpe?g|gif|webp|ico)$/i.test(icon);
+}
+
 export function PluginHost({
   panel,
   onPanel,
@@ -100,6 +118,7 @@ export function PluginHost({
   const [toasts, setToasts] = useState<Toast[]>([]);
   const menus = useRef(new Map<string, PluginAction[]>());
   const uis = useRef(new Map<string, PluginUiContribution[]>());
+  const iconCache = useRef(new Map<string, string>());
   const loadedIds = useRef<string[]>([]);
   const menuRef = useRef(onMenu);
   menuRef.current = onMenu;
@@ -112,9 +131,18 @@ export function PluginHost({
   // quando um iframe novo nasce (deliver enfileira se a janela ainda não é
   // registrada; é idempotente — só atualiza sweet.locale)
   const locale = useAppStore((s) => s.ui.language);
+  const themePref = useAppStore((s) => s.ui.theme);
+  const t = useT();
   useEffect(() => {
     docs.forEach((doc) => deliver(doc.id, [{ __sweet: 'locale', value: locale }]));
   }, [locale, docs]);
+
+  // tema resolvido segue o mesmo caminho: o plugin que quiser aderir lê
+  // sweet.theme / sweet.onTheme ou usa [data-theme] no próprio CSS
+  useEffect(() => {
+    const value = resolveTheme(themePref);
+    docs.forEach((doc) => deliver(doc.id, [{ __sweet: 'theme', value }]));
+  }, [themePref, docs]);
 
   // lista de plugins ligados; recarrega quando algo muda no host
   useEffect(() => {
@@ -166,7 +194,12 @@ export function PluginHost({
         if (!loaded.some((doc) => doc.id === id)) menus.current.delete(id);
       }
       for (const id of [...uis.current.keys()]) {
-        if (!loaded.some((doc) => doc.id === id)) uis.current.delete(id);
+        if (!loaded.some((doc) => doc.id === id)) {
+          uis.current.delete(id);
+          for (const key of [...iconCache.current.keys()]) {
+            if (key.startsWith(id + '::')) iconCache.current.delete(key);
+          }
+        }
       }
       menuRef.current([...menus.current.values()].flat());
       uiRef.current([...uis.current.values()].flat());
@@ -229,7 +262,7 @@ export function PluginHost({
 
       // contribuições de interface: botões que o plugin adiciona aos slots do app
       if (data.__sweet === 'ui') {
-        const items: PluginUiContribution[] = (data.items ?? [])
+        const base: PluginUiContribution[] = (data.items ?? [])
           .filter((item) => {
             const id = item?.id;
             const slot = item?.slot;
@@ -244,14 +277,39 @@ export function PluginHost({
             pluginId,
             id: item.id as string,
             slot: item.slot as string,
-            icon: typeof item.icon === 'string' ? (item.icon as string).trim().slice(0, 24) : '',
+            icon: typeof item.icon === 'string' ? (item.icon as string).trim().slice(0, 96) : '',
             label: (item.label as string).trim().slice(0, 48),
             state: item.state === 'active' || item.state === 'alert' || item.state === 'danger' ? item.state : '',
             text: typeof item.text === 'string' ? (item.text as string).trim().slice(0, 24) : '',
             panel: sanitizePanel(item.panel),
           }));
-        uis.current.set(pluginId, items);
-        uiRef.current([...uis.current.values()].flat());
+        void (async () => {
+          const items = await Promise.all(
+            base.map(async (item) => {
+              const icon = item.icon;
+              // Caminho de asset do pacote (ex.: "ui/icon.svg") -> resolve no host.
+              // Nomes legados (ex.: "shield") seguem sem resolução (compat).
+              if (icon && isPluginAssetPath(icon)) {
+                const cacheKey = pluginId + '::' + icon;
+                const cached = iconCache.current.get(cacheKey);
+                if (cached) return { ...item, iconUrl: cached };
+                try {
+                  const iconUrl = await pluginsApi.resolveIcon(pluginId, icon);
+                  iconCache.current.set(cacheKey, iconUrl);
+                  return { ...item, iconUrl };
+                } catch {
+                  // asset inválido/ausente: cai no nome legado / Plug no renderer
+                  return item;
+                }
+              }
+              return item;
+            }),
+          );
+          // Só aplica se o plugin ainda está carregado.
+          if (!loadedIds.current.includes(pluginId)) return;
+          uis.current.set(pluginId, items);
+          uiRef.current([...uis.current.values()].flat());
+        })();
       }
     };
 
@@ -327,7 +385,7 @@ export function PluginHost({
             }
           >
             {open && !anchor ? (
-              <div className='absolute inset-0 bg-black/50 backdrop-blur-[2px]' onClick={() => onPanel(null)} />
+              <div className='absolute inset-0 scrim backdrop-blur-[2px]' onClick={() => onPanel(null)} />
             ) : null}
             <div
               className={
@@ -342,14 +400,14 @@ export function PluginHost({
             >
               <div className='flex items-center gap-2.5 border-b border-line px-5 py-3'>
                 <div className='flex min-w-0 flex-1 items-center gap-2.5'>
-                  <span className='truncate text-[13.5px] font-semibold text-white'>{doc.name}</span>
+                  <span className='truncate text-[13.5px] font-semibold text-paper'>{doc.name}</span>
                   {doc.version ? (
                     <span className='shrink-0 text-[10.5px] text-[var(--text-faint)]'>v{doc.version}</span>
                   ) : null}
                 </div>
                 <button
                   className='btn-icon'
-                  aria-label='Fechar'
+                  aria-label={t.close}
                   onClick={() => onPanel(null)}
                   disabled={!open}
                 >

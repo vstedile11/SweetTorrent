@@ -55,14 +55,14 @@ export function RemoveTorrentModal() {
 
   return (
     <div data-keeps-selection className="fixed inset-0 z-50 flex items-center justify-center p-6">
-      <div className="absolute inset-0 bg-black/60 backdrop-blur-[2px]" onClick={close} />
+      <div className="absolute inset-0 scrim backdrop-blur-[2px]" onClick={close} />
       <div className="panel fade-slide-in relative z-10 w-[480px] max-w-[92vw] p-5 shadow-modal">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-[10px] bg-coral/15 text-coral">
               <Trash2 size={15} />
             </div>
-            <h2 className="text-[14px] font-semibold tracking-tight text-white">
+            <h2 className="text-[14px] font-semibold tracking-tight text-paper">
               {many ? t.removeManyTitle : t.removeTitle}
             </h2>
           </div>
@@ -71,7 +71,7 @@ export function RemoveTorrentModal() {
           </button>
         </div>
 
-        <p className="mt-4 text-[13px] leading-relaxed text-[#d6dbe2]">
+        <p className="mt-4 text-[13px] leading-relaxed text-fg-bright">
           {many ? t.removeManyConfirm(count) : t.removeConfirm(name)}
         </p>
 
@@ -86,7 +86,7 @@ export function RemoveTorrentModal() {
             <Check
               size={11}
               strokeWidth={2.8}
-              className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 text-[#0b0d11] opacity-0 transition-opacity peer-checked:opacity-100"
+              className="pointer-events-none absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 text-on-accent opacity-0 transition-opacity peer-checked:opacity-100"
             />
           </span>
           <span className="text-[12.5px] text-[var(--text-muted)]">

@@ -4,6 +4,7 @@ import {
   ShieldCheck, Download, Upload, Clock, Plug, BookOpen, BarChart3, Globe, Star, Tag, Sparkles, Timer,
 } from 'lucide-react';
 import { ShieldPulse } from './icons/ShieldPulse';
+import { PluginIcon } from './PluginIcon';
 import { useAppStore, getFilteredTorrents } from '../store/appStore';
 import { formatBytes, formatSpeed, formatEta, formatPercent, statusTone } from '../lib/format';
 import { ContextMenu, type MenuItem } from './ContextMenu';
@@ -19,20 +20,7 @@ import {
   useShiftSelectionGuard,
 } from './useTorrentSelection';
 
-/* ícones que um plugin pode pedir num botão de interface — nomes curtos, o
-   resto cai em Plug. O app não renderiza SVG arbitrário de plugin. */
-const UI_ICONS: Record<string, typeof Plug> = {
-  book: BookOpen,
-  chart: BarChart3,
-  clock: Clock,
-  globe: Globe,
-  // 'shield' é o glifo do IP Guardian (escudo com pulso); o check continua
-  // reservado para "verificar integridade"
-  shield: ShieldPulse,
-  sparkles: Sparkles,
-  star: Star,
-  tag: Tag,
-};
+// Ícones de plugin: renderizados por <PluginIcon /> (asset do pacote ou nome legado).
 
 // nuvem servida como arquivo solto em public/clouds/ — troque o PNG na pasta e recarregue
 const CLOUD_URL = '/clouds/cloud.png';
@@ -160,10 +148,10 @@ function Bar({ torrent }: { torrent: Torrent }) {
       ? 'bg-accent'
       : torrent.status === 'checking'
         ? 'bg-amber'
-        : 'bg-[#3a414c]';
+        : 'bg-line';
   return (
     <div className="flex items-center gap-2.5">
-      <div className="h-[10px] min-w-0 flex-1 overflow-hidden rounded-full bg-[#0b0d12] ring-1 ring-inset ring-white/[0.04]">
+      <div className="h-[10px] min-w-0 flex-1 overflow-hidden rounded-full bg-well ring-1 ring-inset ring-hi/[0.04]">
         <div
           className={
             'h-full rounded-full ' +
@@ -189,7 +177,7 @@ function Cell({ id, torrent }: { id: ColId; torrent: Torrent }) {
       return (
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <p className="truncate font-medium text-[#dfe4ea]">{torrent.name}</p>
+            <p className="truncate font-medium text-fg-hi">{torrent.name}</p>
             {torrent.tags.map((tag) => (
               <span key={tag} className="chip shrink-0">
                 <span className="h-1 w-1 rounded-full bg-accent" />
@@ -265,18 +253,20 @@ function StatusIcon({ torrent }: { torrent: Torrent }) {
     case 'seeding':
       return <Upload size={13} className="shrink-0 text-green" data-tip={t.statusSeeding} />;
     case 'paused':
-      return <Pause size={13} className="shrink-0 text-[#5b6472]" data-tip={t.statusPaused} />;
+      return <Pause size={13} className="shrink-0 text-fg-muted" data-tip={t.statusPaused} />;
     default:
-      return <Play size={13} className="shrink-0 text-[#5b6472]" data-tip={t.waiting} />;
+      return <Play size={13} className="shrink-0 text-fg-muted" data-tip={t.waiting} />;
   }
 }
 
 function Row({
   torrent,
   index,
+  queuePosition,
   selected,
   zebra,
   dragging,
+  manualOrder,
   cols,
   template,
   onSelect,
@@ -286,9 +276,11 @@ function Row({
 }: {
   torrent: Torrent;
   index: number;
+  queuePosition: number;
   selected: boolean;
   zebra: boolean;
   dragging: boolean;
+  manualOrder: boolean;
   cols: Col[];
   template: string;
   onSelect: (e: React.MouseEvent) => void;
@@ -305,18 +297,19 @@ function Row({
       onDragStart={(e) => e.preventDefault()}
       onContextMenu={onContextMenu}
       className={
-        'group grid cursor-grab items-center gap-x-4 border-l-2 py-2 text-[12px] tabular-nums transition-colors ' +
+        'group grid items-center gap-x-4 border-l-2 py-2 text-[12px] tabular-nums transition-colors ' +
+        (dragging ? 'cursor-grabbing ' : manualOrder ? 'cursor-grab ' : 'cursor-default ') +
         (dragging
           ? 'border-accent/60 bg-accent/10'
           : selected
             ? 'border-accent bg-panel-3'
-            : 'border-transparent hover:bg-panel-2' + (zebra && index % 2 === 1 ? ' bg-panel-2/40' : ''))
+            : 'border-transparent hover:bg-row-hover' + (zebra && index % 2 === 1 ? ' bg-panel-2/40' : ''))
       }
       style={{ gridTemplateColumns: template, paddingLeft: 12, paddingRight: 24 }}
     >
       <span className="flex items-center gap-3 pl-1 text-[11px] text-[var(--text-faint)]">
         <StatusIcon torrent={torrent} />
-        {index + 1}
+        {queuePosition}
       </span>
       {cols.map((c) => {
         const def = COL_DEFS[c.id];
@@ -385,9 +378,9 @@ function TagBatchPopover({
       ref={ref}
       data-keeps-selection
       style={{ left, top }}
-      className="fixed z-50 w-[260px] rounded-field border border-white/[0.08] bg-panel-2/95 p-2.5 shadow-modal backdrop-blur-md"
+      className="fixed z-50 w-[260px] rounded-field border border-hi/[0.08] bg-panel-2/95 p-2.5 shadow-modal backdrop-blur-md"
     >
-      <div className="text-[11px] font-medium text-[#dfe4ea]">{t.tagSelection}</div>
+      <div className="text-[11px] font-medium text-fg-hi">{t.tagSelection}</div>
       <p className="mt-0.5 text-[10.5px] leading-snug text-[var(--text-faint)]">{t.tagSelectionHint}</p>
       <input
         ref={inputRef}
@@ -397,7 +390,7 @@ function TagBatchPopover({
           if (e.key === 'Enter' && draft.trim()) onSubmit(draft);
         }}
         placeholder={t.tagSelectionPlaceholder}
-        className="mt-2 h-7 w-full rounded-[8px] border border-line bg-panel-3 px-2 text-[11.5px] text-[#dfe4ea] outline-none placeholder:text-[var(--text-faint)] focus:border-accent/60"
+        className="mt-2 h-7 w-full rounded-[8px] border border-line bg-panel-3 px-2 text-[11.5px] text-fg-hi outline-none placeholder:text-[var(--text-faint)] focus:border-accent/60"
       />
       <button
         className="btn-primary mt-2 h-7 w-full !py-0 text-[11.5px]"
@@ -432,6 +425,7 @@ function TorrentListComponent({
   const cloudOpacity = useAppStore((s) => s.ui.cloudOpacity);
   const pauseSelected = useAppStore((s) => s.pauseSelected);
   const resumeSelected = useAppStore((s) => s.resumeSelected);
+  const forceStartSelected = useAppStore((s) => s.forceStartSelected);
   const recheckSelected = useAppStore((s) => s.recheckSelected);
   const requestRemoveMany = useAppStore((s) => s.requestRemoveMany);
   const addTagToSelected = useAppStore((s) => s.addTagToSelected);
@@ -442,6 +436,7 @@ function TorrentListComponent({
   const pickTorrentFile = useAppStore((s) => s.pickTorrentFile);
   const pauseTorrent = useAppStore((s) => s.pauseTorrent);
   const resumeTorrent = useAppStore((s) => s.resumeTorrent);
+  const forceStartTorrent = useAppStore((s) => s.forceStartTorrent);
   const recheckTorrent = useAppStore((s) => s.recheckTorrent);
   const confirmRemoveTorrent = useAppStore((s) => s.confirmRemoveTorrent);
   const revealTorrent = useAppStore((s) => s.revealTorrent);
@@ -449,9 +444,13 @@ function TorrentListComponent({
   const [cols, setCols] = useState<Col[]>(loadCols);
   const [dragCol, setDragCol] = useState<ColId | null>(null);
   const [queue, setQueue] = useState<string[]>(loadQueue);
+  // Sort state: visual-only, não afeta ordem real de download
+  const [sortCol, setSortCol] = useState<ColId | null>(null);
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
   const [dragHash, setDragHash] = useState<string | null>(null);
   const rowRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const dragState = useRef<{ hash: string; startY: number; moved: boolean } | null>(null);
+  const paintRef = useRef<{ hash: string; pointerId: number; moved: boolean } | null>(null);
   const suppressClick = useRef(false);
   const queueRef = useRef(queue);
   queueRef.current = queue;
@@ -485,6 +484,22 @@ function TorrentListComponent({
       return next;
     });
   }, []);
+
+  // Ordenação visual: clique no cabeçalho alterna asc/desc/none
+  const handleSort = useCallback((id: ColId) => {
+    if (sortCol !== id) {
+      setSortCol(id);
+      setSortDir('asc');
+      return;
+    }
+    if (sortDir === 'asc') {
+      setSortDir('desc');
+      return;
+    }
+    // 3º clique: limpa ordenação e volta para a fila manual
+    setSortCol(null);
+    setSortDir('asc');
+  }, [sortCol, sortDir]);
 
   // redimensionar: agarra a borda direita do cabeçalho
   const startResize = useCallback(
@@ -636,12 +651,71 @@ function TorrentListComponent({
     const idx = new Map(queue.map((h, i) => [h, i]));
     return [...list].sort((a, b) => (idx.get(a.infoHash) ?? -1) - (idx.get(b.infoHash) ?? -1));
   }, [torrents, filter, search, queue]);
+
+  // Aplica ordenação visual (não afeta a fila real de download)
+  const sortedFiltered = useMemo(() => {
+    if (!sortCol) return filtered;
+    const colDef = COL_DEFS[sortCol];
+    const dir = sortDir === 'asc' ? 1 : -1;
+    return [...filtered].sort((a, b) => {
+      let av: string | number = '';
+      let bv: string | number = '';
+      switch (sortCol) {
+        case 'name':
+          av = a.name.toLowerCase();
+          bv = b.name.toLowerCase();
+          break;
+        case 'size':
+          av = a.size;
+          bv = b.size;
+          break;
+        case 'progress':
+          av = a.progress;
+          bv = b.progress;
+          break;
+        case 'status':
+          av = a.status;
+          bv = b.status;
+          break;
+        case 'down':
+          av = a.downloadRate;
+          bv = b.downloadRate;
+          break;
+        case 'up':
+          av = a.uploadRate;
+          bv = b.uploadRate;
+          break;
+        case 'seeds':
+          av = a.seeds.connected;
+          bv = b.seeds.connected;
+          break;
+        case 'peers':
+          av = a.peers.connected;
+          bv = b.peers.connected;
+          break;
+        case 'remaining':
+          av = a.etaSeconds ?? Infinity;
+          bv = b.etaSeconds ?? Infinity;
+          break;
+      }
+      if (av < bv) return -1 * dir;
+      if (av > bv) return 1 * dir;
+      return 0;
+    });
+  }, [filtered, sortCol, sortDir]);
   const menuTorrent = menu ? torrents.find((t) => t.infoHash === menu.hash) : undefined;
-  const visibleIds = useMemo(() => filtered.map((t) => t.infoHash), [filtered]);
+  const queuePositionByHash = useMemo(() => {
+    const m = new Map<string, number>();
+    queue.forEach((hash, i) => m.set(hash, i + 1));
+    return m;
+  }, [queue]);
+  const visibleIds = useMemo(() => sortedFiltered.map((t) => t.infoHash), [sortedFiltered]);
+  const visibleIdsRef = useRef(visibleIds);
+  visibleIdsRef.current = visibleIds;
   // Tudo o que depende da seleção nasce daqui: os marcados, o que a toolbar
   // pode fazer com eles e qual torrent abre no painel de detalhes.
   const selectedSet = useMemo(() => new Set(selection.ids), [selection.ids]);
-  const selectedIds = useMemo(() => filtered.filter((t) => selectedSet.has(t.infoHash)).map((t) => t.infoHash), [filtered, selectedSet]);
+  const selectedIds = useMemo(() => sortedFiltered.filter((t) => selectedSet.has(t.infoHash)).map((t) => t.infoHash), [sortedFiltered, selectedSet]);
   const selectedTorrents = useMemo(() => torrents.filter((t) => selectedSet.has(t.infoHash)), [torrents, selectedSet]);
   const multi = selectedIds.length > 1;
   // Detalhes mostram o último torrent tocado — só quando ele está na seleção.
@@ -658,6 +732,40 @@ function TorrentListComponent({
   useSelectionDismiss();
   useShiftSelectionGuard();
   useSelectionShortcuts(visibleIds);
+
+  // Seleção por "pintura": com o botão esquerdo pressionado, ao mover o cursor
+  // sobre outras linhas a seleção se estende (range). Usado no modo ordenado,
+  // onde o arraste não reordena a fila.
+  const startPaintSelect = useCallback((hash: string, e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    if (e.ctrlKey || e.metaKey) return;
+    paintRef.current = { hash, pointerId: e.pointerId, moved: false };
+    document.body.style.userSelect = 'none';
+    const onMove = (ev: PointerEvent) => {
+      const st = paintRef.current;
+      if (!st || ev.pointerId !== st.pointerId) return;
+      const el = document.elementFromPoint(ev.clientX, ev.clientY);
+      const rowEl = el?.closest?.('[data-torrent-row]') as HTMLElement | null;
+      const overHash = rowEl?.getAttribute('data-torrent-row');
+      if (!overHash) return;
+      if (overHash !== st.hash) st.moved = true;
+      useAppStore.getState().selectTorrentAt(overHash, 'range', visibleIdsRef.current);
+    };
+    const onUp = (ev: PointerEvent) => {
+      const st = paintRef.current;
+      if (!st || ev.pointerId !== st.pointerId) return;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      document.body.style.userSelect = '';
+      if (st.moved) {
+        suppressClick.current = true;
+        row.cancel();
+      }
+      paintRef.current = null;
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  }, [row]);
 
   // Menu e popover de etiqueta agem sobre a seleção; sem seleção eles não
   // têm alvo e ficariam abertos mostrando ações de item único.
@@ -683,6 +791,12 @@ function TorrentListComponent({
               disabled: menuTorrent.status === 'error',
               onClick: () => void pauseTorrent(menuTorrent.infoHash),
             },
+        {
+          label: t.forceStart,
+          icon: <Play size={13} className="text-green" />,
+          disabled: menuTorrent.status === 'checking' || menuTorrent.status === 'error',
+          onClick: () => void forceStartTorrent(menuTorrent.infoHash),
+        },
         {
           label: t.verifyIntegrity,
           icon: <ShieldCheck size={13} />,
@@ -807,6 +921,12 @@ function TorrentListComponent({
             onClick: () => void recheckSelected(batch),
           },
           {
+            label: t.forceStartSelection,
+            icon: <Play size={13} className="text-green" />,
+            dividerBefore: true,
+            onClick: () => void forceStartSelected(batch),
+          },
+          {
             label: t.tagSelection,
             icon: <Tag size={13} />,
             dividerBefore: true,
@@ -882,31 +1002,28 @@ function TorrentListComponent({
         </button>
 
         <div className="flex-1" />
-        {uiActions.map((contrib) => {
-          const Icon = UI_ICONS[contrib.icon] ?? Plug;
-          return (
-            <button
-              key={contrib.pluginId + ':' + contrib.id}
-              className="btn-icon"
-              data-plugin-ui={contrib.id}
-              data-tip={contrib.label}
-              aria-label={contrib.label}
-              onClick={(event) => onPluginUi?.(contrib, event.currentTarget.getBoundingClientRect())}
-            >
-              <Icon size={15} />
-            </button>
-          );
-        })}
+        {uiActions.map((contrib) => (
+          <button
+            key={contrib.pluginId + ':' + contrib.id}
+            className="btn-icon"
+            data-plugin-ui={contrib.id}
+            data-tip={contrib.label}
+            aria-label={contrib.label}
+            onClick={(event) => onPluginUi?.(contrib, event.currentTarget.getBoundingClientRect())}
+          >
+            <PluginIcon icon={contrib.icon} iconUrl={contrib.iconUrl} size={15} />
+          </button>
+        ))}
         <span className="text-[11px] tabular-nums text-[var(--text-faint)]">
           {multi
-            ? `${t.selectedCount(selectedIds.length)} / ${t.torrentCount(filtered.length)}`
-            : t.torrentCount(filtered.length)}
+            ? `${t.selectedCount(selectedIds.length)} / ${t.torrentCount(sortedFiltered.length)}`
+            : t.torrentCount(sortedFiltered.length)}
         </span>
       </div>
 
       {/* Header + rows compartilham o mesmo scroll, então as colunas nunca desalinham */}
       <div className="min-h-0 flex-1 overflow-auto">
-        <div className="flex min-h-full flex-col" style={{ minWidth: minWidth }}>
+        <div className="flex min-h-full flex-col select-none" style={{ minWidth: minWidth }}>
           <div
             data-keeps-selection
             className={'sticky top-0 z-10 grid gap-x-4 border-b border-line bg-panel-2 py-1.5'}
@@ -916,6 +1033,8 @@ function TorrentListComponent({
             {cols.map((c) => {
               const def = COL_DEFS[c.id];
               const dragging = dragCol === c.id;
+              const isSorted = sortCol === c.id;
+              const sortable = c.id !== 'progress'; // progress bar não faz sentido ordenar
               return (
                 <div
                   key={c.id}
@@ -923,20 +1042,32 @@ function TorrentListComponent({
                     headerRefs.current[c.id] = el;
                   }}
                   className={
-                    'group/th relative flex items-center ' +
-                    (def.align === 'right' ? 'justify-end' : 'justify-start') +
+                    'group/th relative flex min-w-0 items-center' +
                     (dragging ? ' rounded bg-accent/15' : '')
                   }
                 >
                   <span
-                    onPointerDown={(e) => startReorder(c.id, e)}
-                    data-tip={t.reorderColumn} aria-label={t.reorderColumn}
+                    onPointerDown={(e) => {
+                      if (sortable) return; // reorder usa pointerdown, sort usa onClick
+                      startReorder(c.id, e);
+                    }}
+                    onClick={() => sortable && handleSort(c.id)}
+                    data-tip={!sortable ? undefined : isSorted ? (sortDir === 'asc' ? t.sortDesc : t.sortClear) : t.sortAsc}
+                    aria-label={!sortable ? t[def.titleKey] : isSorted ? (sortDir === 'asc' ? t.sortDesc : t.sortClear) : t.sortAsc}
                     className={
-                      'th cursor-grab min-w-0 truncate rounded px-1 py-0.5 transition-colors hover:text-[var(--text-muted)] active:cursor-grabbing ' +
-                      (dragging ? '!text-white' : '')
+                      'th flex h-7 w-full min-w-0 items-center gap-1 rounded px-1 py-1 transition-colors hover:text-[var(--text-muted)] active:cursor-grabbing ' +
+                      (def.align === 'right' ? 'justify-end ' : 'justify-start ') +
+                      (dragging ? '!text-paper ' : '') +
+                      (sortable ? 'cursor-pointer' : 'cursor-grab')
                     }
                   >
-                    {t[def.titleKey]}
+                    <span className="truncate">{t[def.titleKey]}</span>
+                    <span
+                      className={"inline-flex w-3 shrink-0 items-center justify-center text-[9px] leading-none " + (isSorted ? "text-accent" : "invisible")}
+                      aria-hidden="true"
+                    >
+                      {isSorted && sortDir === 'desc' ? '▼' : '▲'}
+                    </span>
                   </span>
                   <span
                     onPointerDown={(e) => startResize(c.id, e)}
@@ -948,10 +1079,9 @@ function TorrentListComponent({
                 </div>
               );
             })}
-            <div />
           </div>
 
-          {filtered.length === 0 ? (
+          {sortedFiltered.length === 0 ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 px-8 py-10 text-center">
               <div className="flex h-12 w-12 items-center justify-center rounded-xl bg-panel-2 ring-1 ring-line">
                 {engine.state === 'starting' ? (
@@ -963,7 +1093,7 @@ function TorrentListComponent({
                 )}
               </div>
               <div>
-                <p className="text-[13px] font-medium text-[#dfe4ea]">
+                <p className="text-[13px] font-medium text-fg-hi">
                   {engine.state === 'starting'
                     ? t.engineStarting
                     : engine.state === 'error' || engine.state === 'unavailable'
@@ -978,7 +1108,7 @@ function TorrentListComponent({
                   {engine.state === 'starting'
                     ? t.engineStartingHint
                     : engine.state === 'error' || engine.state === 'unavailable'
-                      ? (engine.message ?? 'Não foi possível iniciar o motor. Veja os detalhes no rodapé.')
+                      ? (engine.message ?? t.engineUnavailableHint)
                       : search
                         ? t.noResultsHint
                         : torrents.length > 0
@@ -990,15 +1120,17 @@ function TorrentListComponent({
               </div>
             </div>
           ) : (
-            <div className="divide-y divide-[#1c2026]">
-              {filtered.map((torrent, index) => (
+            <div className="divide-y divide-edge">
+              {sortedFiltered.map((torrent, index) => (
                 <Row
                   key={torrent.infoHash}
                   torrent={torrent}
                   index={index}
+                  queuePosition={queuePositionByHash.get(torrent.infoHash) ?? index + 1}
                   selected={selectedSet.has(torrent.infoHash)}
                   zebra={zebra}
                   dragging={dragHash === torrent.infoHash}
+                  manualOrder={!sortCol}
                   cols={cols}
                   template={template}
                   innerRef={(el) => {
@@ -1008,7 +1140,8 @@ function TorrentListComponent({
                     // Seleciona já no press (o clique-fora limpa antes dele) e só
                     // depois arma o arraste, que não mexe na seleção.
                     row.press(torrent.infoHash, e);
-                    startRowDrag(torrent.infoHash, e);
+                    if (!sortCol) startRowDrag(torrent.infoHash, e);
+                    else startPaintSelect(torrent.infoHash, e);
                   }}
                   onSelect={(e) => onRowClick(torrent.infoHash, e)}
                   onContextMenu={(e) => {
@@ -1023,7 +1156,7 @@ function TorrentListComponent({
             </div>
           )}
 
-          {clouds && filtered.length <= CLOUD_THRESHOLD && (
+          {clouds && sortedFiltered.length <= CLOUD_THRESHOLD && (
             <div className="clouds-band" aria-hidden style={{ opacity: cloudOpacity }}>
               <img src={CLOUD_URL} className="cloud-img cloud-a" alt="" />
               <img src={CLOUD_URL} className="cloud-img cloud-b" alt="" />
