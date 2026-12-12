@@ -1,15 +1,14 @@
 # SweetTorrent
-More than a torrent client for Windows computers. 
-Made in rust with librqbit.
+Mais do que um cliente torrent.
+Feito em rust com librqbit.
 
 <img width="1919" height="1027" alt="image" src="https://github.com/user-attachments/assets/d4ba9847-e3ee-44a2-8e8e-d70ed0f07b98" />
 
-Cliente BitTorrent para Windows com interface SwiftUI-like em React + Tauri 2.
+Cliente BitTorrent para Windows com interface em React + Tauri 2.
 O motor é um **fork local do [librqbit](https://github.com/ikatson/rqbit) 9.1.0**
 (`src-tauri/vendor/librqbit`), com correções próprias — veja
 [`README.sweettorrent.md`](src-tauri/vendor/librqbit/README.sweettorrent.md).
 
-Versão atual: **1.2.0**
 
 ## O que tem
 
